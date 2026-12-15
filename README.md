@@ -22,14 +22,37 @@ package rrule_test
 
 import (
 	"fmt"
+	"log"
 
 	"github.com/bowerbird-si/laravel-go-rrule"
 )
 
 // The quick start: the README shows this example, and CI runs it.
 func Example() {
-	fmt.Println(rrule.Version != "")
-	// Output: true
+	rule, err := rrule.Parse("DTSTART:20260105T090000Z\nRRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR;COUNT=4")
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	dates, err := rule.Occurrences(0)
+	if err != nil {
+		log.Fatal(err)
+	}
+	for _, d := range dates {
+		fmt.Println(d.Format("2006-01-02 15:04"))
+	}
+
+	desc, err := rule.HumanReadable(rrule.WithIncludeStart(false))
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(desc)
+	// Output:
+	// 2026-01-05 09:00
+	// 2026-01-07 09:00
+	// 2026-01-09 09:00
+	// 2026-01-12 09:00
+	// weekly on Monday, Wednesday and Friday, 4 times
 }
 ```
 
@@ -51,11 +74,25 @@ Every ability is listed in [`parity.toml`](https://github.com/bowerbird-si/larav
 
 ## Differences from PHP
 
-None yet. Every deliberate difference is listed here, with its reason.
+- **No `ext-intl` date formatter:** `HumanReadable` defaults to ISO-8601 date formatting (`2006-01-02 15:04:05`, or `15:04:05` with `WithStartTimeOnly(true)`), matching PHP's `use_intl = false` mode. Pass `WithDateFormatter` for locale-specific date formatting.
+- **In-memory custom locales instead of `custom_path`:** Custom translations are passed as typed `LocaleTable` values via `WithCustomLocale` rather than including `.php` files from a filesystem path.
+- **Immutable, stateless iteration instead of internal cache:** `*RRule` is immutable and safe for concurrent use without retaining an unbounded occurrence cache; `All()` streams lazily via Go iterators (`iter.Seq2`).
+- **Resource bounds for untrusted inputs (`Limits`):** Input size, line/rule/date counts, nesting depth, materialization counts, and total iteration steps (including inner time loops and `RSet` exclusion scans) are bounded and return `ErrLimitExceeded`.
+- **Consistent `OccursAt` across `INTERVAL > 1` with `BYHOUR`:** Calendar-day, hour, and minute differences are computed without partial-day borrow so `OccursAt` agrees with `Occurrences` even when an occurrence has an earlier time-of-day than `DTSTART`.
+- **32-bit target (`GOARCH=386`):** The stdlib-only root `rrule` package passes all tests on `GOARCH=386`; `laravelrrule` is excluded from `test-386` because `go.laravel.com@v0.3.0/pagination` overflows 32-bit `int`.
 
 ## Installation and configuration
 
-See the [guide](https://github.com/bowerbird-si/laravel-go-rrule/blob/main/docs/index.md).
+Install the module with Go 1.27 or newer:
+
+```sh
+go get github.com/bowerbird-si/laravel-go-rrule
+```
+
+- Use `github.com/bowerbird-si/laravel-go-rrule` directly in any Go service or CLI with zero third-party dependencies.
+- Register `github.com/bowerbird-si/laravel-go-rrule/laravelrrule` in `laravel.Options.Packages` for default timezone, locale, resource limits, Laravel's testable application clock (`date.Now`), and `laravelrrule.Rule()` form validation.
+
+See the [guide](https://github.com/bowerbird-si/laravel-go-rrule/blob/main/docs/index.md) for `RRule`/`RSet` usage, all 18 locales, cookbook recipes, security bounds, and PHP migration notes.
 
 ## Compatibility
 
@@ -66,7 +103,7 @@ See the [guide](https://github.com/bowerbird-si/laravel-go-rrule/blob/main/docs/
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-29 tests · 0 PHP fixtures · 5 fuzz targets (counted by `kit readme`)
+34 tests · 0 PHP fixtures · 5 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->
@@ -84,7 +121,7 @@ sure, open an issue first.
 
 ## Credits
 
-Based on [rlanvin/php-rrule](https://github.com/rlanvin/php-rrule). Its licence notice is in [NOTICE](NOTICE).
+Based on [rlanvin/php-rrule](https://github.com/rlanvin/php-rrule) v3.0.0 (MIT), including its 18 localization catalogs and CLDR Windows timezone mapping generated via `scripts/sync-i18n.py`, and its upstream basis [python-dateutil](https://github.com/dateutil/dateutil) (BSD-3-Clause). Full third-party licence notices are preserved in [NOTICE](NOTICE).
 
 ## Status and licence
 

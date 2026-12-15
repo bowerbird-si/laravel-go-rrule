@@ -1,0 +1,80 @@
+tagline = "Go port of rlanvin/php-rrule: parse, validate, expand, and describe RFC 5545 recurrence rules and sets."
+lead = "Parses RFC 5545 RRULE strings and RSet blocks (RRULE, RDATE, EXRULE, EXDATE), expands occurrences lazily across timezones and DST, and renders human-readable descriptions in 18 locales. Ships a stdlib-only core package with bounded resource limits and a Laravel for Go adapter."
+install = "go get github.com/bowerbird-si/laravel-go-rrule"
+
+[[feature]]
+title = "Full RFC 5545 RRule engine"
+text = "Supports YEARLY through SECONDLY frequencies, INTERVAL, COUNT, UNTIL, WKST, and all BYxxx modifiers including negative offsets and BYSETPOS."
+
+[[feature]]
+title = "Recurrence sets (RSet)"
+text = "Combines multiple RRULEs, EXRULEs, RDATEs, EXDATEs, and nested RSets in a sorted, deduplicated k-way min-heap merge iterator."
+
+[[feature]]
+title = "18 localized human-readable catalogs"
+text = "Formats rules into natural language across all 18 locales synced from rlanvin/php-rrule v3.0.0, plus safe in-memory LocaleTable overrides."
+
+[[feature]]
+title = "Bounded against untrusted input"
+text = "Enforces configurable Limits on input length, line/rule/date counts, nesting depth, occurrences, and iteration steps, backed by 5 Go fuzz targets."
+
+[[feature]]
+title = "IANA and Windows timezones"
+text = "Preserves wall-clock times across DST transitions and maps all 137 CLDR Windows timezone names to IANA locations."
+
+[[feature]]
+title = "Stdlib-only core plus Laravel adapter"
+text = "Use the dependency-free root rrule package in any Go service, or install laravelrrule.New() for Laravel's testable clock and form validation rules."
+
+[[example]]
+title = "Parse an RRULE and render a description"
+text = "Expand occurrences and format a human-readable summary with the stdlib-only root package."
+lang = "go"
+code = '''
+rule, err := rrule.Parse("DTSTART:20260105T090000Z\nRRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR;COUNT=4")
+if err != nil {
+	return err
+}
+
+dates, err := rule.Occurrences(0)
+if err != nil {
+	return err
+}
+desc, err := rule.HumanReadable(rrule.WithIncludeStart(false))
+// weekly on Monday, Wednesday and Friday, 4 times
+'''
+
+[[example]]
+title = "Combine rules and exclusions with RSet"
+text = "Merge RRULE, EXDATE, and RDATE entries into one chronologically sorted stream."
+lang = "go"
+code = '''
+set, err := rrule.ParseSet(
+	"DTSTART:20260105T090000Z\n" +
+		"RRULE:FREQ=DAILY;COUNT=4\n" +
+		"EXDATE:20260106T090000Z\n" +
+		"RDATE:20260110T090000Z",
+)
+if err != nil {
+	return err
+}
+
+dates, err := set.Occurrences(0)
+// 2026-01-05, 2026-01-07, 2026-01-08, 2026-01-10
+'''
+
+[[example]]
+title = "Validate finite recurrence rules in Laravel forms"
+text = "Install laravelrrule.New() and attach laravelrrule.Rule().FiniteOnly() to a form field."
+lang = "go"
+code = '''
+type EventForm struct {
+	Recurrence string `json:"recurrence"`
+}
+
+func (f *EventForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Recurrence, rule.Required, laravelrrule.Rule().FiniteOnly()),
+	)
+}
+'''
