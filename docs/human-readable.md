@@ -67,7 +67,7 @@ desc, err := rule.HumanReadable(
 )
 ```
 
-Unlike PHP's `custom_path`, `laravel-go-rrule` never loads or executes files from a caller-supplied filesystem path.
+Custom translations are supplied in memory via `LocaleTable`; `laravel-go-rrule` never loads locale files from disk.
 
 ## Error behaviour
 

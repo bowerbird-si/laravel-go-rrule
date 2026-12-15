@@ -11,6 +11,7 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 ### Changed
 
 - Declared the combined `MIT AND BSD-3-Clause AND Unicode-DFS-2016` licence in `kit.toml` and `README.md`, and shipped `LICENSES/BSD-3-Clause.txt` and `LICENSES/Unicode-DFS-2016.txt` alongside `NOTICE` for the `python-dateutil` algorithmic basis and embedded Unicode CLDR `windowsZones` data.
+- Reworded the `rrule.human_readable_custom_path` parity reason in `parity.toml` and `docs/human-readable.md` to use neutral language describing Go behaviour.
 
 ## [0.1.0] - 2026-12-15
 

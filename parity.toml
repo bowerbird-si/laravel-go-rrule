@@ -401,7 +401,7 @@ id = "rrule.human_readable_custom_path"
 upstream = "RRule::humanReadable custom_path (loading custom PHP translation files from disk)"
 status = "diverged"
 core = false
-reason = "Replaced by in-memory LocaleTable overrides via WithCustomLocale with strict locale-tag validation, eliminating arbitrary file inclusion and path traversal from untrusted locale strings."
+reason = "Replaced by in-memory LocaleTable overrides via WithCustomLocale with strict locale-tag validation; the Go package never loads locale files from disk."
 tests = [
     "human_test.go::TestHumanReadableCustomOverrideAndErrors",
 ]
