@@ -14,7 +14,7 @@ import (
 )
 
 // Version is the current package version.
-const Version = "0.1.0-dev"
+const Version = "0.1.0"
 
 // stepBudget tracks aggregate expansion and query work across a rule or set.
 type stepBudget struct {
