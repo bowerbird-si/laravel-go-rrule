@@ -1,0 +1,3 @@
+go test fuzz v1
+string("000000\xd00\xe70\xdb0\a\xd2000\xcf000\xc800\xe8\xcb000000")
+string("0")
