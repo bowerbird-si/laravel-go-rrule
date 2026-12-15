@@ -6,6 +6,10 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+### Changed
+
+- Declared the combined `MIT AND BSD-3-Clause AND Unicode-DFS-2016` licence in `kit.toml` and `README.md`, and shipped `LICENSES/BSD-3-Clause.txt` and `LICENSES/Unicode-DFS-2016.txt` alongside `NOTICE` for the `python-dateutil` algorithmic basis and embedded Unicode CLDR `windowsZones` data.
+
 ## [0.1.0] - 2026-12-15
 
 First release of `laravel-go-rrule`, a Go port of `rlanvin/php-rrule` v3.0.0 with full PHP parity across 215 fixtures (27 covered abilities, 3 documented divergences). Requires `go.laravel.com` v0.3.0 for the `laravelrrule` adapter; the root `rrule` package uses only the Go standard library.

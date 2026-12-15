@@ -14,6 +14,8 @@ description = "Go port of rlanvin/php-rrule: RFC 5545 recurrence rules, recurren
 status = "alpha"                # pre-release until the first release, then alpha | beta | stable
 laravel = true
 maintenance = "active"          # active | maintenance | unmaintained
+# MIT code; python-dateutil algorithmic basis under BSD-3-Clause and embedded CLDR windowsZones data under Unicode-DFS-2016 (see NOTICE and LICENSES/).
+license = "MIT AND BSD-3-Clause AND Unicode-DFS-2016"
 security_sensitive = true
 trust_line = false              # the maintainers' decision; shows the trust line in the README
 used_in_bowerbird = false       # true only when Bowerbird runs it

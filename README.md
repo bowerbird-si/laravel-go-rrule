@@ -1,7 +1,7 @@
 # laravel-go-rrule
 
 <!-- kit:badges -->
-[![CI](https://img.shields.io/github/actions/workflow/status/bowerbird-si/laravel-go-rrule/ci.yml?branch=main&style=flat&logo=githubactions&logoColor=white&label=CI)](https://github.com/bowerbird-si/laravel-go-rrule/actions/workflows/ci.yml) [![status: alpha](https://img.shields.io/badge/status-alpha-orange?style=flat)](#status-and-licence) [![Go reference](https://img.shields.io/badge/pkg.go.dev-reference-blue?style=flat&logo=go)](https://pkg.go.dev/github.com/bowerbird-si/laravel-go-rrule) [![docs](https://img.shields.io/badge/docs-guide-blue?style=flat&logo=readthedocs)](https://oss.bowerbird.si/go-rrule/) [![PHP parity: full](https://img.shields.io/badge/parity-full%20%C2%B7%20215%20fixtures-brightgreen?style=flat&logo=php)](#php-parity) [![Go 1.27](https://img.shields.io/badge/Go-1.27-blue?style=flat&logo=go)](#compatibility) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue?style=flat)](LICENSE)
+[![CI](https://img.shields.io/github/actions/workflow/status/bowerbird-si/laravel-go-rrule/ci.yml?branch=main&style=flat&logo=githubactions&logoColor=white&label=CI)](https://github.com/bowerbird-si/laravel-go-rrule/actions/workflows/ci.yml) [![status: alpha](https://img.shields.io/badge/status-alpha-orange?style=flat)](#status-and-licence) [![Go reference](https://img.shields.io/badge/pkg.go.dev-reference-blue?style=flat&logo=go)](https://pkg.go.dev/github.com/bowerbird-si/laravel-go-rrule) [![docs](https://img.shields.io/badge/docs-guide-blue?style=flat&logo=readthedocs)](https://oss.bowerbird.si/go-rrule/) [![PHP parity: full](https://img.shields.io/badge/parity-full%20%C2%B7%20215%20fixtures-brightgreen?style=flat&logo=php)](#php-parity) [![Go 1.27](https://img.shields.io/badge/Go-1.27-blue?style=flat&logo=go)](#compatibility) [![Licence: MIT AND BSD-3-Clause AND Unicode-DFS-2016](https://img.shields.io/badge/licence-MIT%20AND%20BSD--3--Clause%20AND%20Unicode--DFS--2016-blue?style=flat)](#status-and-licence)
 <!-- /kit:badges -->
 
 Go port of [`rlanvin/php-rrule`](https://github.com/rlanvin/php-rrule): RFC 5545 recurrence rules, recurrence sets, and human-readable descriptions.
@@ -9,7 +9,7 @@ Go port of [`rlanvin/php-rrule`](https://github.com/rlanvin/php-rrule): RFC 5545
 It aims to produce the same output as the PHP package on Laravel for Go, and is tested against fixtures
 that PHP itself generates.
 
-**Status:** alpha — released as `v0.1.0`.
+**Status:** alpha — released as `v0.1.1`.
 
 ## Quick start
 
@@ -123,14 +123,14 @@ sure, open an issue first.
 
 ## Credits
 
-Based on [rlanvin/php-rrule](https://github.com/rlanvin/php-rrule) v3.0.0 (MIT), including its 18 localization catalogs and 137 Windows timezone mappings (from [Unicode CLDR](https://github.com/unicode-org/cldr) `territory="001"`, `Unicode-DFS-2016`) generated via `scripts/sync-i18n.py`, and its upstream basis [python-dateutil](https://github.com/dateutil/dateutil) (BSD-3-Clause). Full third-party licence notices are preserved in [NOTICE](NOTICE).
+Based on [rlanvin/php-rrule](https://github.com/rlanvin/php-rrule) v3.0.0 (MIT), including its 18 localization catalogs and 137 Windows timezone mappings (from [Unicode CLDR](https://github.com/unicode-org/cldr) `territory="001"`, `Unicode-DFS-2016`) generated via `scripts/sync-i18n.py`, and its upstream basis [python-dateutil](https://github.com/dateutil/dateutil) (BSD-3-Clause). Full third-party licence notices are preserved in [NOTICE](NOTICE) and [LICENSES/](LICENSES/).
 
 ## Status and licence
 
 Maintenance status: active.
 
 <!-- kit:licence -->
-Licence: [MIT](LICENSE).
+Licence: `MIT AND BSD-3-Clause AND Unicode-DFS-2016`. The [MIT licence](LICENSE) covers the code. See [NOTICE](NOTICE) and [LICENSES/](LICENSES/) for bundled data.
 <!-- /kit:licence -->
 
 Community package, not affiliated with Laravel.

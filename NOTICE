@@ -32,7 +32,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------
-Based on python-dateutil. LICENSE:
+Based on python-dateutil.
+Licence: BSD-3-Clause (see LICENSES/BSD-3-Clause.txt).
 
 dateutil - Extensions to the standard Python datetime module.
 
@@ -71,7 +72,7 @@ Unicode CLDR (Windows timezone mappings, territory="001")
 https://github.com/unicode-org/cldr
 Commit: c189dae0638d80776d7e900dec8574c894abe0fb
 Source: common/supplemental/windowsZones.xml (via rlanvin/php-rrule v3.0.0 src/tzdata/windows.php)
-Licence: Unicode-DFS-2016 (UNICODE, INC. LICENSE AGREEMENT - DATA FILES AND SOFTWARE)
+Licence: Unicode-DFS-2016 (see LICENSES/Unicode-DFS-2016.txt; UNICODE, INC. LICENSE AGREEMENT - DATA FILES AND SOFTWARE)
 
 UNICODE, INC. LICENSE AGREEMENT - DATA FILES AND SOFTWARE
 
