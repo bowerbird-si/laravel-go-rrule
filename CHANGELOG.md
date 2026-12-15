@@ -6,6 +6,8 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-15
+
 ### Changed
 
 - Declared the combined `MIT AND BSD-3-Clause AND Unicode-DFS-2016` licence in `kit.toml` and `README.md`, and shipped `LICENSES/BSD-3-Clause.txt` and `LICENSES/Unicode-DFS-2016.txt` alongside `NOTICE` for the `python-dateutil` algorithmic basis and embedded Unicode CLDR `windowsZones` data.
