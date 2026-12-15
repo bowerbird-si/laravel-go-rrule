@@ -26,11 +26,22 @@ type rfcProperty struct {
 	value  string
 }
 
+func rawLineCount(input string) int {
+	if len(input) == 0 {
+		return 0
+	}
+	n := strings.Count(input, "\n")
+	if input[len(input)-1] != '\n' {
+		n++
+	}
+	return n
+}
+
 func validateRawInput(input string, limits Limits) error {
 	if len(input) > limits.MaxInputLength {
 		return fmt.Errorf("%w: input length %d exceeds max %d", ErrLimitExceeded, len(input), limits.MaxInputLength)
 	}
-	if strings.Count(input, "\n") > limits.MaxLines {
+	if rawLineCount(input) > limits.MaxLines {
 		return fmt.Errorf("%w: line count exceeds max %d", ErrLimitExceeded, limits.MaxLines)
 	}
 	if strings.ContainsRune(input, 0) {
@@ -386,6 +397,9 @@ func wrapIntListErr(name string, err error) error {
 }
 
 func parseStrictInt(s string) (int, error) {
+	if len(s) > 32 {
+		return 0, fmt.Errorf("integer string length %d exceeds max 32", len(s))
+	}
 	s = strings.TrimSpace(s)
 	if s == "" || len(s) > 15 {
 		return 0, fmt.Errorf("invalid integer %q", s)
@@ -867,6 +881,11 @@ func parseAnyStringList(v any, maxItems, maxBytes int) ([]string, error) {
 		if len(x) > maxItems {
 			return nil, fmt.Errorf("%w: list has %d items, max %d", ErrLimitExceeded, len(x), maxItems)
 		}
+		for _, s := range x {
+			if len(s) > maxBytes {
+				return nil, fmt.Errorf("%w: list element length %d exceeds max %d", ErrLimitExceeded, len(s), maxBytes)
+			}
+		}
 		return x, nil
 	case []any:
 		if len(x) > maxItems {
@@ -877,6 +896,9 @@ func parseAnyStringList(v any, maxItems, maxBytes int) ([]string, error) {
 			s, ok := elem.(string)
 			if !ok {
 				return nil, fmt.Errorf("%w: expected string element, got %T", ErrInvalidRule, elem)
+			}
+			if len(s) > maxBytes {
+				return nil, fmt.Errorf("%w: list element length %d exceeds max %d", ErrLimitExceeded, len(s), maxBytes)
 			}
 			out = append(out, s)
 		}

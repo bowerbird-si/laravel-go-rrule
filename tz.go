@@ -25,9 +25,9 @@ func NormalizeTime(t time.Time) time.Time {
 }
 
 // localWallTime builds a wall-clock time in loc. When the requested wall-clock
-// time falls inside a spring-forward DST gap, Go's time.Date shifts backward
-// into the pre-transition offset; this helper advances forward across the gap
-// to match PHP's DateTime::setTime and RFC 5545 / rlanvin/php-rrule.
+// time falls inside a spring-forward DST gap or dateline jump, it advances
+// forward across the gap consistently across both negative and positive UTC
+// offsets, matching PHP's DateTime::setTime and RFC 5545 / rlanvin/php-rrule.
 //
 // The second return value reports the forward shift applied (a DST
 // spring-forward gap or 1s for leap second 60), or 0 if unshifted.
@@ -48,6 +48,9 @@ func localWallTime(year int, month time.Month, day, hour, minute, second int, lo
 	if !gotWall.Equal(wantWall) {
 		if gap := wantWall.Sub(gotWall); gap > 0 {
 			return t.Add(gap), shift + gap
+		}
+		if gap := gotWall.Sub(wantWall); gap > 0 {
+			return t, shift + gap
 		}
 	}
 	return t, shift

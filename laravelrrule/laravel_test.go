@@ -252,6 +252,12 @@ func TestGateAdapterSecurityAndDeepClone(t *testing.T) {
 	); err != nil || len(errs) == 0 {
 		t.Errorf("oversized whitespace validation = (%v, %v), want validation failure", errs, err)
 	}
+	f.Spec = strings.Repeat("\n", rrule.DefaultMaxLines+10)
+	if errs, err := validation.Validate(context.Background(), &f,
+		rule.Field(&f.Spec, laravelrrule.Rule().WithLimits(rrule.DefaultLimits())),
+	); err != nil || len(errs) == 0 {
+		t.Errorf("excessive blank lines validation = (%v, %v), want validation failure", errs, err)
+	}
 	f.Spec = "   "
 	if errs, err := validation.Validate(context.Background(), &f,
 		rule.Field(&f.Spec, laravelrrule.Rule().WithLimits(rrule.DefaultLimits())),

@@ -779,4 +779,167 @@ func TestGatePreLimitAndIntegerBounds(t *testing.T) {
 	if _, err := rrule.ParseTimeZone("+-1:00"); !errors.Is(err, rrule.ErrInvalidTimezone) {
 		t.Errorf("malformed fixed offset +-1:00 err = %v, want ErrInvalidTimezone", err)
 	}
+
+	// Oversized BYDAY slice element and oversized numeric map string rejected without echoing value.
+	hugeTok := strings.Repeat("A", 200)
+	if _, err := rrule.NewFromMap(map[string]any{
+		"FREQ":  "DAILY",
+		"BYDAY": []string{hugeTok},
+	}); err == nil || strings.Contains(err.Error(), hugeTok) {
+		t.Errorf("oversized BYDAY element err = %v, want error without huge token", err)
+	}
+	hugeNum := strings.Repeat(" ", 200) + "5"
+	if _, err := rrule.NewFromMap(map[string]any{
+		"FREQ":  "DAILY",
+		"COUNT": hugeNum,
+	}); err == nil || strings.Contains(err.Error(), hugeNum) {
+		t.Errorf("oversized COUNT string err = %v, want error without huge string", err)
+	}
+
+	// Final unterminated line counted in MaxLines.
+	lineLim := rrule.DefaultLimits()
+	lineLim.MaxLines = 2
+	if _, err := rrule.Parse("DTSTART:20260101T000000Z\nRRULE:FREQ=DAILY\nEXTRA:1", rrule.WithLimits(lineLim)); !errors.Is(err, rrule.ErrLimitExceeded) {
+		t.Errorf("3 lines with MaxLines=2 err = %v, want ErrLimitExceeded", err)
+	}
+
+	// Finite rule OccursAt still enforces [MinYear, MaxYear] consistently.
+	finYear, err := rrule.Parse("DTSTART:20260101T090000Z\nRRULE:FREQ=DAILY;COUNT=3", rrule.WithLimits(limits))
+	if err != nil {
+		t.Fatalf("Parse finYear: %v", err)
+	}
+	if _, err := finYear.OccursAt(time.Date(2027, 1, 1, 9, 0, 0, 0, time.UTC)); !errors.Is(err, rrule.ErrLimitExceeded) {
+		t.Errorf("finite rule OccursAt past MaxYear err = %v, want ErrLimitExceeded", err)
+	}
+}
+
+func TestGateRecheckDSTAndIteratorReuse(t *testing.T) {
+	berlin := mustLoc(t, "Europe/Berlin")
+	ny := mustLoc(t, "America/New_York")
+	apia := mustLoc(t, "Pacific/Apia")
+
+	// Berlin 7-minute recurrence across spring-forward (2026-03-29 02:00->03:00) preserves 03:02.
+	berlin7, err := rrule.Parse("DTSTART;TZID=Europe/Berlin:20260329T015900\nRRULE:FREQ=MINUTELY;INTERVAL=7;COUNT=6")
+	if err != nil {
+		t.Fatalf("Parse berlin7: %v", err)
+	}
+	got7, err := berlin7.Occurrences(0)
+	if err != nil {
+		t.Fatalf("berlin7 Occurrences: %v", err)
+	}
+	want7 := []time.Time{
+		time.Date(2026, 3, 29, 1, 59, 0, 0, berlin),
+		time.Date(2026, 3, 29, 3, 2, 0, 0, berlin),
+		time.Date(2026, 3, 29, 3, 6, 0, 0, berlin),
+		time.Date(2026, 3, 29, 3, 9, 0, 0, berlin),
+		time.Date(2026, 3, 29, 3, 13, 0, 0, berlin),
+		time.Date(2026, 3, 29, 3, 16, 0, 0, berlin),
+	}
+	assertTimesEqual(t, got7, want7)
+	for _, occ := range want7 {
+		if ok, err := berlin7.OccursAt(occ); err != nil || !ok {
+			t.Errorf("berlin7.OccursAt(%v) = (%v, %v), want true", occ, ok, err)
+		}
+	}
+
+	// Berlin 40-minute recurrence across spring-forward preserves 03:10 and 03:30.
+	berlin40, err := rrule.Parse("DTSTART;TZID=Europe/Berlin:20260329T003000\nRRULE:FREQ=MINUTELY;INTERVAL=40;BYSECOND=0;UNTIL=20260329T020000Z")
+	if err != nil {
+		t.Fatalf("Parse berlin40: %v", err)
+	}
+	got40, err := berlin40.Occurrences(0)
+	if err != nil {
+		t.Fatalf("berlin40 Occurrences: %v", err)
+	}
+	want40 := []time.Time{
+		time.Date(2026, 3, 29, 0, 30, 0, 0, berlin),
+		time.Date(2026, 3, 29, 1, 10, 0, 0, berlin),
+		time.Date(2026, 3, 29, 1, 50, 0, 0, berlin),
+		time.Date(2026, 3, 29, 3, 10, 0, 0, berlin),
+		time.Date(2026, 3, 29, 3, 30, 0, 0, berlin),
+		time.Date(2026, 3, 29, 3, 50, 0, 0, berlin),
+	}
+	assertTimesEqual(t, got40, want40)
+
+	// UNTIL falling between 03:10 and 03:30 still yields 03:10!
+	berlin40Mid, err := rrule.Parse("DTSTART;TZID=Europe/Berlin:20260329T003000\nRRULE:FREQ=MINUTELY;INTERVAL=40;BYSECOND=0;UNTIL=20260329T012000Z")
+	if err != nil {
+		t.Fatalf("Parse berlin40Mid: %v", err)
+	}
+	got40Mid, err := berlin40Mid.Occurrences(0)
+	if err != nil {
+		t.Fatalf("berlin40Mid Occurrences: %v", err)
+	}
+	assertTimesEqual(t, got40Mid, want40[:4])
+
+	// New York 40-minute recurrence with BYSETPOS=1 preserves 03:10 and 03:30 in sorted order.
+	ny40Pos, err := rrule.Parse("DTSTART;TZID=America/New_York:20260308T003000\nRRULE:FREQ=MINUTELY;INTERVAL=40;BYSECOND=0;BYSETPOS=1;UNTIL=20260308T080000Z")
+	if err != nil {
+		t.Fatalf("Parse ny40Pos: %v", err)
+	}
+	gotNY40, err := ny40Pos.Occurrences(0)
+	if err != nil {
+		t.Fatalf("ny40Pos Occurrences: %v", err)
+	}
+	wantNY40 := []time.Time{
+		time.Date(2026, 3, 8, 0, 30, 0, 0, ny),
+		time.Date(2026, 3, 8, 1, 10, 0, 0, ny),
+		time.Date(2026, 3, 8, 1, 50, 0, 0, ny),
+		time.Date(2026, 3, 8, 3, 10, 0, 0, ny),
+		time.Date(2026, 3, 8, 3, 30, 0, 0, ny),
+		time.Date(2026, 3, 8, 3, 50, 0, 0, ny),
+	}
+	assertTimesEqual(t, gotNY40, wantNY40)
+
+	// Pacific/Apia 24-hour dateline skip (Friday Dec 30, 2011 -> Saturday Dec 31, 2011):
+	// expansion and OccursAt agree.
+	apiaRule, err := rrule.Parse("DTSTART;TZID=Pacific/Apia:20111223T120000\nRRULE:FREQ=WEEKLY;BYDAY=FR;COUNT=3")
+	if err != nil {
+		t.Fatalf("Parse apiaRule: %v", err)
+	}
+	gotApia, err := apiaRule.Occurrences(0)
+	if err != nil {
+		t.Fatalf("apiaRule Occurrences: %v", err)
+	}
+	wantApia := []time.Time{
+		time.Date(2011, 12, 23, 12, 0, 0, 0, apia),
+		time.Date(2011, 12, 31, 12, 0, 0, 0, apia),
+		time.Date(2012, 1, 6, 12, 0, 0, 0, apia),
+	}
+	assertTimesEqual(t, gotApia, wantApia)
+	apiaInf, err := rrule.Parse("DTSTART;TZID=Pacific/Apia:20111223T120000\nRRULE:FREQ=WEEKLY;BYDAY=FR")
+	if err != nil {
+		t.Fatalf("Parse apiaInf: %v", err)
+	}
+	if ok, err := apiaInf.OccursAt(wantApia[1]); err != nil || !ok {
+		t.Errorf("apiaInf.OccursAt(%v) = (%v, %v), want true", wantApia[1], ok, err)
+	}
+
+	// Saved All() sequence gets a fresh stepBudget per traversal and is safe concurrently.
+	lim := rrule.DefaultLimits()
+	lim.MaxIterations = 30
+	reusable, err := rrule.Parse("DTSTART:20260101T000000Z\nRRULE:FREQ=DAILY;COUNT=10", rrule.WithLimits(lim))
+	if err != nil {
+		t.Fatalf("Parse reusable: %v", err)
+	}
+	seq := reusable.All()
+	var wg sync.WaitGroup
+	for g := 0; g < 6; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			count := 0
+			for _, err := range seq {
+				if err != nil {
+					t.Errorf("reused seq err: %v", err)
+					return
+				}
+				count++
+			}
+			if count != 10 {
+				t.Errorf("reused seq count = %d, want 10", count)
+			}
+		}()
+	}
+	wg.Wait()
 }

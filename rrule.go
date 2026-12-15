@@ -626,14 +626,14 @@ func (r *RRule) occursAtWithBudget(date time.Time, budget *stepBudget) (bool, er
 
 	d := NormalizeTime(date).In(r.dtstart.Location())
 
+	if d.Year() < r.limits.MinYear || d.Year() > r.limits.MaxYear {
+		return false, fmt.Errorf("%w: date year %d outside [%d, %d]", ErrLimitExceeded, d.Year(), r.limits.MinYear, r.limits.MaxYear)
+	}
 	if d.Before(r.dtstart) {
 		return false, nil
 	}
 	if r.until != nil && d.After(*r.until) {
 		return false, nil
-	}
-	if d.Year() < r.limits.MinYear || d.Year() > r.limits.MaxYear {
-		return false, fmt.Errorf("%w: date year %d outside [%d, %d]", ErrLimitExceeded, d.Year(), r.limits.MinYear, r.limits.MaxYear)
 	}
 
 	if !r.matchesAnalytical(d) {
@@ -678,16 +678,22 @@ func (r *RRule) matchesAnalytical(d time.Time) bool {
 		return true
 	}
 
-	// 2. Spring-forward DST gap candidate: nominal wall time shifted forward.
-	var gapSec int
+	// 2. Spring-forward DST gap or dateline jump candidate: probe both a short
+	// DST lookback (3h) and a full-day lookback (25h, e.g. Pacific/Apia 2011).
+	var gapSecs []int
 	if loc != time.UTC {
-		_, offBefore := d.Add(-3 * time.Hour).Zone()
 		_, offNow := d.Zone()
-		if offNow > offBefore {
-			gapSec = offNow - offBefore
-			pre := time.Date(d.Year(), d.Month(), d.Day(), d.Hour(), d.Minute(), d.Second(), 0, time.UTC).Add(-time.Duration(gapSec) * time.Second)
-			if checkCand(pre.Year(), int(pre.Month()), pre.Day(), pre.Hour(), pre.Minute(), pre.Second()) {
-				return true
+		for _, lookback := range [...]time.Duration{3 * time.Hour, 25 * time.Hour} {
+			_, offBefore := d.Add(-lookback).Zone()
+			if offNow > offBefore {
+				g := offNow - offBefore
+				if !slices.Contains(gapSecs, g) {
+					gapSecs = append(gapSecs, g)
+					pre := time.Date(d.Year(), d.Month(), d.Day(), d.Hour(), d.Minute(), d.Second(), 0, time.UTC).Add(-time.Duration(g) * time.Second)
+					if checkCand(pre.Year(), int(pre.Month()), pre.Day(), pre.Hour(), pre.Minute(), pre.Second()) {
+						return true
+					}
+				}
 			}
 		}
 	}
@@ -698,8 +704,8 @@ func (r *RRule) matchesAnalytical(d time.Time) bool {
 		if checkCand(prev.Year(), int(prev.Month()), prev.Day(), prev.Hour(), prev.Minute(), 60) {
 			return true
 		}
-		if gapSec > 0 {
-			preLeap := prev.Add(-time.Duration(gapSec) * time.Second)
+		for _, g := range gapSecs {
+			preLeap := prev.Add(-time.Duration(g) * time.Second)
 			if checkCand(preLeap.Year(), int(preLeap.Month()), preLeap.Day(), preLeap.Hour(), preLeap.Minute(), 60) {
 				return true
 			}
@@ -848,8 +854,10 @@ func localDateTime(year, yearday, hour, minute, second int, loc *time.Location) 
 //
 // PHP equivalent: RRule::getIterator() / foreach ($rrule as $occurrence).
 func (r *RRule) All() iter.Seq2[time.Time, error] {
-	budget := &stepBudget{limit: r.limits.MaxIterations}
-	return r.allWithBudget(budget)
+	return func(yield func(time.Time, error) bool) {
+		budget := &stepBudget{limit: r.limits.MaxIterations}
+		r.allWithBudget(budget)(yield)
+	}
 }
 
 func (r *RRule) allWithBudget(budget *stepBudget) iter.Seq2[time.Time, error] {
@@ -1027,6 +1035,57 @@ func (r *RRule) allWithBudget(budget *stepBudget) iter.Seq2[time.Time, error] {
 			dayset = filtered
 
 			// Step 2: generate dates and yield.
+			handleCandidate := func(occ time.Time, shift time.Duration) (stop bool) {
+				if shift > 0 {
+					// Drain any previously buffered items that lie strictly
+					// before this candidate's unshifted time window.
+					if len(pending) > 0 {
+						window := shift
+						if loc != time.UTC && window < 3*time.Hour {
+							window = 3 * time.Hour
+						}
+						if drainPendingBefore(occ.Add(-window)) {
+							return true
+						}
+					}
+					if occ.After(flushWatermark) {
+						flushWatermark = occ
+					}
+					if r.until == nil || !occ.After(*r.until) {
+						if insertPending(occ) {
+							return true
+						}
+						if !occ.Before(dtstart) {
+							emptyCycles = 0
+						}
+					}
+					return false
+				}
+				if len(pending) > 0 {
+					if !occ.After(flushWatermark) {
+						if r.until == nil || !occ.After(*r.until) {
+							if insertPending(occ) {
+								return true
+							}
+							if !occ.Before(dtstart) {
+								emptyCycles = 0
+							}
+						}
+						return false
+					}
+					if drainPending() {
+						return true
+					}
+				}
+				if r.until != nil && occ.After(*r.until) {
+					return true
+				}
+				if !occ.Before(dtstart) {
+					emptyCycles = 0
+				}
+				return emitFinal(occ)
+			}
+
 			nTimes := tr.len()
 			if len(r.bysetpos) > 0 && nTimes > 0 {
 				totalSet := nTimes * len(dayset)
@@ -1036,8 +1095,12 @@ func (r *RRule) allWithBudget(budget *stepBudget) iter.Seq2[time.Time, error] {
 					m  int
 					s  int
 				}
+				type shiftedCand struct {
+					occ   time.Time
+					shift time.Duration
+				}
 				seen := make(map[posKey]struct{}, len(r.bysetpos))
-				candidates := make([]time.Time, 0, len(r.bysetpos))
+				candidates := make([]shiftedCand, 0, len(r.bysetpos))
 
 				for _, rawPos := range r.bysetpos {
 					if err := budget.charge(1); err != nil {
@@ -1062,22 +1125,15 @@ func (r *RRule) allWithBudget(budget *stepBudget) iter.Seq2[time.Time, error] {
 						continue
 					}
 					seen[key] = struct{}{}
-					occ, _ := localDateTime(year, yd, h, m, s, loc)
-					candidates = append(candidates, occ)
+					occ, shift := localDateTime(year, yd, h, m, s, loc)
+					candidates = append(candidates, shiftedCand{occ: occ, shift: shift})
 				}
-				slices.SortFunc(candidates, time.Time.Compare)
+				slices.SortFunc(candidates, func(a, b shiftedCand) int {
+					return a.occ.Compare(b.occ)
+				})
 
-				for _, occ := range candidates {
-					if r.until != nil && occ.After(*r.until) {
-						if drainPending() {
-							return
-						}
-						return
-					}
-					if !occ.Before(dtstart) {
-						emptyCycles = 0
-					}
-					if emitFinal(occ) {
+				for _, cand := range candidates {
+					if handleCandidate(cand.occ, cand.shift) {
 						return
 					}
 				}
@@ -1091,50 +1147,7 @@ func (r *RRule) allWithBudget(budget *stepBudget) iter.Seq2[time.Time, error] {
 									return
 								}
 								occ, shift := localDateTime(year, yd, h, m, s, loc)
-								if shift > 0 {
-									// Drain any previously buffered items that lie strictly
-									// before this candidate's unshifted time window.
-									if len(pending) > 0 {
-										window := shift
-										if loc != time.UTC && window < 3*time.Hour {
-											window = 3 * time.Hour
-										}
-										if drainPendingBefore(occ.Add(-window)) {
-											return
-										}
-									}
-									if insertPending(occ) {
-										return
-									}
-									if occ.After(flushWatermark) {
-										flushWatermark = occ
-									}
-									if !occ.Before(dtstart) && (r.until == nil || !occ.After(*r.until)) {
-										emptyCycles = 0
-									}
-									continue
-								}
-								if len(pending) > 0 {
-									if !occ.After(flushWatermark) {
-										if insertPending(occ) {
-											return
-										}
-										if !occ.Before(dtstart) && (r.until == nil || !occ.After(*r.until)) {
-											emptyCycles = 0
-										}
-										continue
-									}
-									if drainPending() {
-										return
-									}
-								}
-								if r.until != nil && occ.After(*r.until) {
-									return
-								}
-								if !occ.Before(dtstart) {
-									emptyCycles = 0
-								}
-								if emitFinal(occ) {
+								if handleCandidate(occ, shift) {
 									return
 								}
 							}

@@ -353,4 +353,74 @@ func TestGateRSetNestingSnapshotRaceAndTypedNil(t *testing.T) {
 		}
 	}()
 	wg.Wait()
+
+	// AddExRule snapshot isolation: mutating child after attaching does not alter parent exclusions.
+	exParent, _ := rrule.NewSet()
+	exChild, _ := rrule.NewSet()
+	_ = exParent.AddDate(mustTime(t, "2026-07-01"))
+	_ = exParent.AddDate(mustTime(t, "2026-07-02"))
+	_ = exChild.AddDate(mustTime(t, "2026-07-01"))
+	if err := exParent.AddExRule(exChild); err != nil {
+		t.Fatalf("AddExRule(exChild): %v", err)
+	}
+	_ = exChild.AddDate(mustTime(t, "2026-07-02"))
+	gotEx, err := exParent.Occurrences(0)
+	if err != nil {
+		t.Fatalf("exParent Occurrences: %v", err)
+	}
+	assertTimesEqual(t, gotEx, []time.Time{mustTime(t, "2026-07-02")})
+
+	// Berlin spring-forward EXRULE excludes 03:10 RDATE cleanly.
+	berlinSet, err := rrule.ParseSet(strings.Join([]string{
+		"DTSTART;TZID=Europe/Berlin:20260329T003000",
+		"RDATE;TZID=Europe/Berlin:20260329T031000",
+		"EXRULE:FREQ=MINUTELY;INTERVAL=40;BYSECOND=0;UNTIL=20260329T020000Z",
+	}, "\n"))
+	if err != nil {
+		t.Fatalf("ParseSet berlinSet: %v", err)
+	}
+	gotBerlinEx, err := berlinSet.Occurrences(0)
+	if err != nil {
+		t.Fatalf("berlinSet Occurrences: %v", err)
+	}
+	if len(gotBerlinEx) != 0 {
+		t.Errorf("berlinSet expected 03:10 RDATE to be excluded, got %v", gotBerlinEx)
+	}
+
+	// Finite RSet.OccursAt enforces [MinYear, MaxYear] consistently.
+	yrLim := rrule.DefaultLimits()
+	yrLim.MaxYear = 2026
+	finSet, _ := rrule.NewSet(rrule.WithLimits(yrLim))
+	_ = finSet.AddDate(mustTime(t, "2026-01-01"))
+	if _, err := finSet.OccursAt(time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)); !errors.Is(err, rrule.ErrLimitExceeded) {
+		t.Errorf("finite RSet.OccursAt past MaxYear err = %v, want ErrLimitExceeded", err)
+	}
+
+	// Saved RSet.All() sequence gets a fresh stepBudget per traversal and is safe concurrently.
+	seqLim := rrule.DefaultLimits()
+	seqLim.MaxIterations = 40
+	reuseSet, err := rrule.ParseSet("DTSTART:20260101T000000Z\nRRULE:FREQ=DAILY;COUNT=5", rrule.WithLimits(seqLim))
+	if err != nil {
+		t.Fatalf("ParseSet reuseSet: %v", err)
+	}
+	setSeq := reuseSet.All()
+	var wg2 sync.WaitGroup
+	for g := 0; g < 6; g++ {
+		wg2.Add(1)
+		go func() {
+			defer wg2.Done()
+			n := 0
+			for _, err := range setSeq {
+				if err != nil {
+					t.Errorf("reused RSet.All err: %v", err)
+					return
+				}
+				n++
+			}
+			if n != 5 {
+				t.Errorf("reused RSet.All count = %d, want 5", n)
+			}
+		}()
+	}
+	wg2.Wait()
 }

@@ -87,10 +87,16 @@ func FuzzParseSet(f *testing.F) {
 		if occErr == nil {
 			assertMonotonicAndZeroNanos(t, occs, 10)
 			exDates := set.ExDates()
+			exRules := set.ExRules()
 			for _, occ := range occs {
 				for _, ex := range exDates {
 					if occ.Equal(ex) {
 						t.Fatalf("excluded date %v yielded by RSet", occ)
+					}
+				}
+				for _, exr := range exRules {
+					if hit, err := exr.OccursAt(occ); err == nil && hit {
+						t.Fatalf("EXRULE-excluded date %v yielded by RSet", occ)
 					}
 				}
 			}

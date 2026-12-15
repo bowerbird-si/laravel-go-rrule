@@ -105,7 +105,7 @@ See the [guide](https://github.com/bowerbird-si/laravel-go-rrule/blob/main/docs/
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-46 tests · 215 PHP fixtures · 7 fuzz targets (counted by `kit readme`)
+47 tests · 215 PHP fixtures · 7 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->

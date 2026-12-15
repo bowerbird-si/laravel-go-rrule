@@ -60,6 +60,9 @@ func (f Frequency) Valid() bool {
 
 // ParseFrequency parses a case-insensitive RFC 5545 FREQ name.
 func ParseFrequency(s string) (Frequency, error) {
+	if len(s) > 32 {
+		return 0, fmt.Errorf("%w: FREQ length %d exceeds max 32", ErrInvalidRule, len(s))
+	}
 	switch strings.ToUpper(strings.TrimSpace(s)) {
 	case "YEARLY":
 		return Yearly, nil
@@ -143,6 +146,9 @@ func WeekdayFromTime(tw time.Weekday) Weekday {
 
 // ParseWeekday parses a case-insensitive two-letter RFC 5545 weekday ("MO".."SU").
 func ParseWeekday(s string) (Weekday, error) {
+	if len(s) > 16 {
+		return 0, fmt.Errorf("%w: weekday length %d exceeds max 16", ErrInvalidRule, len(s))
+	}
 	switch strings.ToUpper(strings.TrimSpace(s)) {
 	case "MO":
 		return Monday, nil
@@ -190,6 +196,9 @@ func (n NthWeekday) String() string {
 
 // ParseNthWeekday parses a BYDAY element such as "MO", "+2TU", or "-1FR".
 func ParseNthWeekday(s string) (NthWeekday, error) {
+	if len(s) > 16 {
+		return NthWeekday{}, fmt.Errorf("%w: BYDAY element length %d exceeds max 16", ErrInvalidRule, len(s))
+	}
 	trimmed := strings.ToUpper(strings.TrimSpace(s))
 	if len(trimmed) < 2 {
 		return NthWeekday{}, fmt.Errorf("%w: invalid BYDAY value %q", ErrInvalidRule, s)

@@ -95,6 +95,7 @@ func (r ValidationRule) Validate(ctx context.Context, field validation.Field) er
 
 	msg := r.message
 	maxBytes := rrule.DefaultMaxInputLength
+	maxLines := rrule.DefaultMaxLines
 	var svc *Service
 	if r.limits != nil {
 		if msg == "" {
@@ -103,6 +104,9 @@ func (r ValidationRule) Validate(ctx context.Context, field validation.Field) er
 		if r.limits.MaxInputLength > 0 {
 			maxBytes = r.limits.MaxInputLength
 		}
+		if r.limits.MaxLines > 0 {
+			maxLines = r.limits.MaxLines
+		}
 	} else {
 		svc = From(ctx)
 		if msg == "" {
@@ -110,6 +114,9 @@ func (r ValidationRule) Validate(ctx context.Context, field validation.Field) er
 		}
 		if svc.limits.MaxInputLength > 0 {
 			maxBytes = svc.limits.MaxInputLength
+		}
+		if svc.limits.MaxLines > 0 {
+			maxLines = svc.limits.MaxLines
 		}
 	}
 
@@ -121,6 +128,13 @@ func (r ValidationRule) Validate(ctx context.Context, field validation.Field) er
 		return field.Fail(msg)
 	}
 	if len(text) > maxBytes {
+		return field.Fail(msg)
+	}
+	rawLines := strings.Count(text, "\n")
+	if len(text) > 0 && text[len(text)-1] != '\n' {
+		rawLines++
+	}
+	if rawLines > maxLines {
 		return field.Fail(msg)
 	}
 	if strings.TrimSpace(text) == "" {

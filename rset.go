@@ -401,8 +401,9 @@ func (s *RSet) AddRRuleString(str string, opts ...Option) error {
 // PHP equivalent: RSet::getRRules().
 func (s *RSet) RRules() []Recurrence {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return cloneRecurrenceSlice(s.rrules)
+	raw := slices.Clone(s.rrules)
+	s.mu.RUnlock()
+	return cloneRecurrenceSlice(raw)
 }
 
 // AddExRule adds an exclusion recurrence ([*RRule] or nested [*RSet]) to s.
@@ -429,8 +430,9 @@ func (s *RSet) AddExRuleString(str string, opts ...Option) error {
 // PHP equivalent: RSet::getExRules().
 func (s *RSet) ExRules() []Recurrence {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return cloneRecurrenceSlice(s.exrules)
+	raw := slices.Clone(s.exrules)
+	s.mu.RUnlock()
+	return cloneRecurrenceSlice(raw)
 }
 
 // AddDate adds a single inclusion date (RDATE) to s.
@@ -603,10 +605,7 @@ func (s *RSet) occursAtWithBudget(date time.Time, budget *stepBudget) (bool, err
 	s.mu.RUnlock()
 
 	if d.Year() < limits.MinYear || d.Year() > limits.MaxYear {
-		if s.IsInfinite() {
-			return false, fmt.Errorf("%w: date year %d outside [%d, %d]", ErrLimitExceeded, d.Year(), limits.MinYear, limits.MaxYear)
-		}
-		return false, nil
+		return false, fmt.Errorf("%w: date year %d outside [%d, %d]", ErrLimitExceeded, d.Year(), limits.MinYear, limits.MaxYear)
 	}
 
 	occurs := false
@@ -779,8 +778,10 @@ func sliceSeq(dates []time.Time) iter.Seq2[time.Time, error] {
 //
 // PHP equivalent: RSet::getIterator().
 func (s *RSet) All() iter.Seq2[time.Time, error] {
-	budget := &stepBudget{limit: s.limits.MaxIterations}
-	return s.allWithBudget(budget)
+	return func(yield func(time.Time, error) bool) {
+		budget := &stepBudget{limit: s.limits.MaxIterations}
+		s.allWithBudget(budget)(yield)
+	}
 }
 
 func (s *RSet) allWithBudget(budget *stepBudget) iter.Seq2[time.Time, error] {
