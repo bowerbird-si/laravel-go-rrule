@@ -511,6 +511,16 @@ func TestSecurityLimits(t *testing.T) {
 	if _, err := adv.Occurrences(0); !errors.Is(err, rrule.ErrLimitExceeded) {
 		t.Fatalf("adversarial SECONDLY err = %v, want ErrLimitExceeded", err)
 	}
+
+	// Duplicate BYHOUR/BYMINUTE/BYSECOND values are deduplicated so cartesian expansion cannot blow up
+	dupRule, err := rrule.Parse("DTSTART:20260101T000000Z\nRRULE:FREQ=HOURLY;BYMINUTE=" + strings.Repeat("0,", 200) + "0;BYSECOND=" + strings.Repeat("0,", 200) + "0;COUNT=3")
+	if err != nil {
+		t.Fatalf("Parse dupRule: %v", err)
+	}
+	dupOccs, err := dupRule.Occurrences(0)
+	if err != nil || len(dupOccs) != 3 {
+		t.Fatalf("dupRule Occurrences = %d, %v; want 3", len(dupOccs), err)
+	}
 }
 
 func TestRRuleConcurrentSafety(t *testing.T) {

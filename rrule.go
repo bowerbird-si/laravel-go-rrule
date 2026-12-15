@@ -280,6 +280,7 @@ func newRRule(in RuleParts, cfg config) (*RRule, error) {
 			r.byhour = append(r.byhour, h)
 		}
 		slices.Sort(r.byhour)
+		r.byhour = slices.Compact(r.byhour)
 	} else if r.freq < Hourly {
 		r.byhour = []int{r.dtstart.Hour()}
 	}
@@ -293,6 +294,7 @@ func newRRule(in RuleParts, cfg config) (*RRule, error) {
 			r.byminute = append(r.byminute, m)
 		}
 		slices.Sort(r.byminute)
+		r.byminute = slices.Compact(r.byminute)
 	} else if r.freq < Minutely {
 		r.byminute = []int{r.dtstart.Minute()}
 	}
@@ -306,6 +308,7 @@ func newRRule(in RuleParts, cfg config) (*RRule, error) {
 			r.bysecond = append(r.bysecond, s)
 		}
 		slices.Sort(r.bysecond)
+		r.bysecond = slices.Compact(r.bysecond)
 	} else if r.freq < Secondly {
 		r.bysecond = []int{r.dtstart.Second()}
 	}
@@ -791,7 +794,11 @@ func (r *RRule) All() iter.Seq2[time.Time, error] {
 				yield(time.Time{}, fmt.Errorf("%w: exceeded max iterations (%d)", ErrLimitExceeded, r.limits.MaxIterations))
 				return
 			}
-			if year < r.limits.MinYear || year > r.limits.MaxYear {
+			minLoopYear := r.limits.MinYear
+			if r.freq == Weekly && minLoopYear > 0 {
+				minLoopYear--
+			}
+			if year < minLoopYear || year > r.limits.MaxYear {
 				if r.until != nil && year > r.until.Year() {
 					return
 				}
