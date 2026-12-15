@@ -43,7 +43,7 @@ text, err := rule.HumanReadable(rrule.WithLocale("en"), rrule.WithIncludeStart(f
 | PHP (`rlanvin/php-rrule`) | Go (`laravel-go-rrule`) |
 | --- | --- |
 | `new RRule($string, $dtstart)` | `rrule.Parse(str, rrule.WithDTStart(dt))` |
-| `new RRule($array)` | `rrule.New(rrule.RuleParts{...})` |
+| `new RRule($array)` | `rrule.New(rrule.RuleParts{...})` or `rrule.NewFromMap(map[string]any{...})` |
 | `RRule::createFromRfcString($s, false)` | `rrule.ParseRFC(s)` |
 | `RRule::createFromRfcString($s, true)` | `rrule.ParseRFCAsSet(s)` |
 | `$r->getRule()` | `r.Rule()` |

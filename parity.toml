@@ -5,37 +5,403 @@ schema = 1
 [upstream]
 package = "rlanvin/php-rrule"
 version = "3.0.0"
-commit = "93a083db12dcb6f58e4840392a22e158ce96f1ff"     # the full commit SHA of that release
+commit = "93a083db12dcb6f58e4840392a22e158ce96f1ff"
 license = "MIT"
 url = "https://github.com/rlanvin/php-rrule"
 
-[environment]
-# The normative PHP environment, pinned by digest. Fixtures generated elsewhere are not committed.
-image = "dunglas/frankenphp:1.13.1-php8.4-bookworm@sha256:433c1d21d37e256069cd65fbb475cc0d2f75240e49a20584712bbe155b033814"
-php = "8.4"
-
-[environment.packages]
-"rlanvin/php-rrule" = "v3.0.0"
-
-[regenerate]
-setup = "install-php-extensions @composer >/dev/null"
-command = "conformance/generate.sh"
-outputs = ["conformance/fixtures"]
-
 [fixtures]
-count = 0
-source = "self"
+# The fixtures come from their owner, the Rust port of rlanvin/php-rrule.
+# `scripts/kit parity sync` copies them into `path`; ability ids are shared.
+count = 215
+source = "github.com/bowerbird-si/laravel-rust-rrule@3205c49274d0e5880bdb217bc9d64b7b5d4cd54e:conformance"
+path = "testdata/conformance"
 
 [parity]
-level = "partial"
+level = "full"
 verified = 2026-12-15
 
-# One row per upstream ability, all `planned` at first. Mark at least one row core = true.
-# A covered ability names specific tests or cases, for example:
-# tests = ["tests/limit.rs::multibyte_ellipsis", "conformance/cases/str.json#limit-multibyte"]
-# See the php-parity skill.
+# ---------------------------------------------------------------------------
+# RRule construction, parsing, validation, and serialization
+# ---------------------------------------------------------------------------
+
 [[ability]]
-id = "example"
-upstream = "Replace with the first ability of rlanvin/php-rrule"
-status = "planned"
+id = "rrule.parse_string"
+upstream = "new RRule(string $rfc, $dtstart = null) / RfcParser::parseRRule"
+status = "covered"
 core = true
+tests = [
+    "conformance_test.go::TestConformanceRRuleParse",
+    "testdata/conformance/cases/rrule_parse.json#parse-single-line-bare",
+    "testdata/conformance/cases/rrule_parse.json#parse-multiline-tzid-dtstart-until",
+]
+
+[[ability]]
+id = "rrule.parse_array"
+upstream = "new RRule(array $parts)"
+status = "covered"
+core = true
+tests = [
+    "conformance_test.go::TestConformanceRRuleParse",
+    "testdata/conformance/cases/rrule_parse.json#parse-array-lowercase-keys-and-defaults",
+    "testdata/conformance/cases/rrule_parse.json#parse-array-numeric-freq-and-nondefault-wkst",
+]
+
+[[ability]]
+id = "rrule.validation"
+upstream = "RRule RFC 5545 parameter validation (FREQ, INTERVAL, COUNT, UNTIL, BYxxx, WKST)"
+status = "covered"
+core = true
+tests = [
+    "rrule_test.go::TestInvalidRules",
+    "rrule_test.go::TestInvalidRFCStrings",
+    "conformance_test.go::TestConformanceRRuleParse",
+    "testdata/conformance/cases/rrule_parse.json#invalid-until-and-count-both",
+    "testdata/conformance/cases/rrule_parse.json#invalid-byday-ordinal-on-yearly-with-byweekno",
+    "testdata/conformance/cases/rrule_parse.json#invalid-bysetpos-alone",
+]
+
+[[ability]]
+id = "rrule.windows_timezones"
+upstream = "RfcParser::parseTimeZone (Windows-to-IANA timezone mapping)"
+status = "covered"
+core = false
+tests = [
+    "conformance_test.go::TestConformanceRRuleParse",
+    "rset_test.go::TestRSetDTStartAfterRRuleAndWindowsTZ",
+    "testdata/conformance/cases/rrule_parse.json#parse-windows-tzid-eastern",
+    "testdata/conformance/cases/rrule_parse.json#parse-windows-tzid-romance",
+]
+
+[[ability]]
+id = "rrule.get_rule"
+upstream = "RRule::getRule"
+status = "covered"
+core = true
+tests = [
+    "conformance_test.go::TestConformanceRRuleParse",
+    "testdata/conformance/cases/rrule_parse.json#parse-single-line-bare",
+]
+
+[[ability]]
+id = "rrule.rfc_string"
+upstream = "RRule::rfcString($include_timezone) / RRule::__toString"
+status = "covered"
+core = true
+tests = [
+    "rrule_test.go::TestRFCStringAndRoundTrip",
+    "conformance_test.go::TestConformanceRRuleParse",
+    "testdata/conformance/cases/rrule_parse.json#parse-multiline-utc-dtstart-until",
+    "testdata/conformance/cases/rrule_parse.json#parse-array-fixed-offset-rfc-string-to-utc",
+    "testdata/conformance/cases/rrule_parse.json#parse-array-no-dtstart-rfc-string",
+]
+
+[[ability]]
+id = "rrule.create_from_rfc_string"
+upstream = "RRule::createFromRfcString($string, $force_rset)"
+status = "covered"
+core = true
+tests = [
+    "rrule_test.go::TestParseRFCFactory",
+    "conformance_test.go::TestConformanceRRuleParse",
+    "testdata/conformance/cases/rrule_parse.json#create-from-rfc-single-rrule",
+    "testdata/conformance/cases/rrule_parse.json#create-from-rfc-multiple-rrules-returns-rset",
+    "testdata/conformance/cases/rrule_parse.json#create-from-rfc-force-rset",
+]
+
+[[ability]]
+id = "rrule.parse_date"
+upstream = "RRule::parseDate (ISO strings, RFC strings, Unix timestamps, sub-second truncation)"
+status = "covered"
+core = true
+tests = [
+    "conformance_test.go::TestConformanceRRuleParse",
+    "testdata/conformance/cases/rrule_parse.json#parse-date-iso-with-microseconds",
+    "testdata/conformance/cases/rrule_parse.json#parse-date-unix-timestamp",
+]
+
+[[ability]]
+id = "rrule.constants"
+upstream = "RRule::FREQUENCIES (YEARLY..SECONDLY) and RRule::WEEKDAYS (MO..SU)"
+status = "covered"
+core = true
+tests = [
+    "conformance_test.go::TestConformanceRRuleParse",
+    "testdata/conformance/cases/rrule_parse.json#parse-array-numeric-freq-and-nondefault-wkst",
+]
+
+# ---------------------------------------------------------------------------
+# RRule expansion and RFC 5545 recurrence semantics
+# ---------------------------------------------------------------------------
+
+[[ability]]
+id = "rrule.expand_frequencies"
+upstream = "RRule::getIterator across YEARLY, MONTHLY, WEEKLY, DAILY, HOURLY, MINUTELY, SECONDLY"
+status = "covered"
+core = true
+tests = [
+    "conformance_test.go::TestConformanceRRuleExpand",
+    "conformance_test.go::TestConformanceRFC5545",
+    "testdata/conformance/cases/rrule_expand.json#expand-hourly-interval-and-byhour-byminute",
+    "testdata/conformance/cases/rrule_expand.json#expand-secondly-interval-and-filters",
+]
+
+[[ability]]
+id = "rrule.expand_byxxx_and_bysetpos"
+upstream = "BYMONTH, BYWEEKNO, BYYEARDAY, BYMONTHDAY, BYDAY (plain & ordinal), BYHOUR, BYMINUTE, BYSECOND, BYSETPOS, WKST"
+status = "covered"
+core = true
+tests = [
+    "rrule_test.go::TestYearlyRules",
+    "conformance_test.go::TestConformanceRRuleExpand",
+    "conformance_test.go::TestConformanceRFC5545",
+    "testdata/conformance/cases/rrule_expand.json#expand-yearly-byweekno-1-cross-year",
+    "testdata/conformance/cases/rrule_expand.json#expand-monthly-bysetpos-multiple-and-negative",
+]
+
+[[ability]]
+id = "rrule.expand_dst_and_leap_years"
+upstream = "Wall-clock DST preservation and Gregorian leap-year handling"
+status = "covered"
+core = true
+tests = [
+    "rrule_test.go::TestDSTTransition",
+    "conformance_test.go::TestConformanceRRuleExpand",
+    "testdata/conformance/cases/rrule_expand.json#expand-yearly-leap-day-skips-2100",
+    "testdata/conformance/cases/rrule_expand.json#expand-dst-spring-forward-ny",
+    "testdata/conformance/cases/rrule_expand.json#expand-dst-fall-back-ny",
+]
+
+[[ability]]
+id = "rrule.impossible_rules_termination"
+upstream = "Bounded cycle detection for impossible BYxxx combinations"
+status = "covered"
+core = true
+tests = [
+    "rrule_test.go::TestRulesWithoutOccurrences",
+    "conformance_test.go::TestConformanceRRuleExpand",
+    "testdata/conformance/cases/rrule_expand.json#expand-impossible-feb-30",
+    "testdata/conformance/cases/rrule_expand.json#expand-impossible-non-leap-interval-4",
+]
+
+[[ability]]
+id = "rrule.rfc5545_examples"
+upstream = "RFC 5545 §3.8.5.3 recurrence rule examples"
+status = "covered"
+core = true
+tests = [
+    "rrule_test.go::TestRFC5545Examples",
+    "conformance_test.go::TestConformanceRFC5545",
+    "testdata/conformance/cases/rfc5545.json#rfc5545-daily-10-occurrences",
+    "testdata/conformance/cases/rfc5545.json#rfc5545-us-presidential-election-day",
+    "testdata/conformance/cases/rfc5545.json#rfc5545-wkst-monday-vs-sunday-su",
+]
+
+# ---------------------------------------------------------------------------
+# RRule query API (RRuleInterface / RRuleTrait)
+# ---------------------------------------------------------------------------
+
+[[ability]]
+id = "rrule.is_finite_and_infinite"
+upstream = "RRule::isFinite / RRule::isInfinite"
+status = "covered"
+core = true
+tests = [
+    "rrule_test.go::TestQueriesAndOffsets",
+    "conformance_test.go::TestConformanceRRuleParse",
+    "testdata/conformance/cases/rrule_parse.json#parse-single-line-bare",
+]
+
+[[ability]]
+id = "rrule.get_occurrences"
+upstream = "RRule::getOccurrences($limit = null)"
+status = "covered"
+core = true
+tests = [
+    "conformance_test.go::TestConformanceRRuleQuery",
+    "testdata/conformance/cases/rrule_query.json#query-get-occurrences-finite",
+    "testdata/conformance/cases/rrule_query.json#query-get-occurrences-infinite-without-limit-fails",
+]
+
+[[ability]]
+id = "rrule.get_occurrences_between"
+upstream = "RRule::getOccurrencesBetween($begin, $end, $limit = null)"
+status = "covered"
+core = true
+tests = [
+    "rrule_test.go::TestQueriesAndOffsets",
+    "conformance_test.go::TestConformanceRRuleQuery",
+    "testdata/conformance/cases/rrule_query.json#query-between-both-bounds",
+    "testdata/conformance/cases/rrule_query.json#query-between-end-null-with-limit",
+]
+
+[[ability]]
+id = "rrule.get_occurrences_after"
+upstream = "RRule::getOccurrencesAfter / getNthOccurrenceAfter"
+status = "covered"
+core = true
+tests = [
+    "rrule_test.go::TestQueriesAndOffsets",
+    "conformance_test.go::TestConformanceRRuleQuery",
+    "testdata/conformance/cases/rrule_query.json#query-after-exclusive",
+    "testdata/conformance/cases/rrule_query.json#query-nth-after",
+]
+
+[[ability]]
+id = "rrule.get_occurrences_before"
+upstream = "RRule::getOccurrencesBefore / getNthOccurrenceBefore"
+status = "covered"
+core = true
+tests = [
+    "rrule_test.go::TestQueriesAndOffsets",
+    "conformance_test.go::TestConformanceRRuleQuery",
+    "testdata/conformance/cases/rrule_query.json#query-before-exclusive-with-limit",
+    "testdata/conformance/cases/rrule_query.json#query-nth-before",
+]
+
+[[ability]]
+id = "rrule.get_nth_occurrence_from"
+upstream = "RRule::getNthOccurrenceFrom($date, $index)"
+status = "covered"
+core = true
+tests = [
+    "rrule_test.go::TestQueriesAndOffsets",
+    "conformance_test.go::TestConformanceRRuleQuery",
+    "testdata/conformance/cases/rrule_query.json#query-nth-from-zero-hit",
+    "testdata/conformance/cases/rrule_query.json#query-nth-from-positive",
+    "testdata/conformance/cases/rrule_query.json#query-nth-from-negative",
+]
+
+[[ability]]
+id = "rrule.occurs_at"
+upstream = "RRule::occursAt($date)"
+status = "covered"
+core = true
+tests = [
+    "rrule_test.go::TestYearlyRules",
+    "conformance_test.go::TestConformanceRRuleQuery",
+    "testdata/conformance/cases/rrule_query.json#query-occurs-at-algebraic-true",
+    "testdata/conformance/cases/rrule_query.json#query-occurs-at-with-count-and-bysetpos",
+    "testdata/conformance/cases/rrule_query.json#query-occurs-at-cross-timezone-same-instant",
+]
+
+[[ability]]
+id = "rrule.count_and_offsets"
+upstream = "RRule::count / offsetExists / offsetGet (ArrayAccess & Countable)"
+status = "covered"
+core = true
+tests = [
+    "rrule_test.go::TestQueriesAndOffsets",
+    "conformance_test.go::TestConformanceRRuleQuery",
+    "testdata/conformance/cases/rrule_query.json#query-count-finite",
+    "testdata/conformance/cases/rrule_query.json#query-offset-get-hit",
+    "testdata/conformance/cases/rrule_query.json#query-offset-exists-true",
+]
+
+[[ability]]
+id = "rrule.clear_cache"
+upstream = "RRule::clearCache / RSet::clearCache"
+status = "diverged"
+core = false
+reason = "Go *RRule is immutable and both *RRule and *RSet iterate lazily via All() in bounded memory without retaining an unbounded internal occurrence cache."
+tests = [
+    "rrule_test.go::TestSecurityLimits",
+    "rrule_test.go::TestRRuleConcurrentSafety",
+]
+
+# ---------------------------------------------------------------------------
+# RSet
+# ---------------------------------------------------------------------------
+
+[[ability]]
+id = "rset.parse_rfc_block"
+upstream = "new RSet($string, $default_dtstart) (DTSTART, RRULE, EXRULE, RDATE, EXDATE)"
+status = "covered"
+core = true
+tests = [
+    "rset_test.go::TestRSetCombinedRFC",
+    "conformance_test.go::TestConformanceRSet",
+    "testdata/conformance/cases/rset.json#rset-parse-rfc-block-all-properties",
+    "testdata/conformance/cases/rset.json#rset-parse-rfc-rdate-tzid-and-value-date",
+    "testdata/conformance/cases/rset.json#rset-parse-rfc-rdate-period-ignored",
+]
+
+[[ability]]
+id = "rset.manage_rules_and_dates"
+upstream = "RSet::addRRule / getRRules / addExRule / getExRules / addDate / removeDate / clearDates / getDates / addExDate / removeExDate / clearExDates / getExDates"
+status = "covered"
+core = true
+tests = [
+    "rset_test.go::TestRSetMutatorsAndNested",
+    "conformance_test.go::TestConformanceRSet",
+    "testdata/conformance/cases/rset.json#rset-add-remove-clear-dates",
+    "testdata/conformance/cases/rset.json#rset-add-remove-clear-exdates",
+    "testdata/conformance/cases/rset.json#rset-nested-rset-inclusion-and-exclusion",
+]
+
+[[ability]]
+id = "rset.query_and_multi_timezone"
+upstream = "RSet iteration, deduplication, multi-timezone ordering, occursAt, count, offsets, between/after/before/nth"
+status = "covered"
+core = true
+tests = [
+    "conformance_test.go::TestConformanceRSet",
+    "testdata/conformance/cases/rset.json#rset-multiple-timezones-ordered-by-instant",
+    "testdata/conformance/cases/rset.json#rset-query-occurs-at-included-and-excluded",
+    "testdata/conformance/cases/rset.json#rset-query-count",
+    "testdata/conformance/cases/rset.json#rset-query-offset-get",
+]
+
+# ---------------------------------------------------------------------------
+# Human-readable formatting (i18n)
+# ---------------------------------------------------------------------------
+
+[[ability]]
+id = "rrule.human_readable_locales"
+upstream = "RRule::humanReadable across all 18 shipped locales (bn, cz, da, de, el, en, es, fa, fi, fr, he, it, ja, nl, pl, pt, ru, sv)"
+status = "covered"
+core = true
+tests = [
+    "human_test.go::TestHumanReadableAllBuiltinLocales",
+    "human_test.go::TestHumanReadableHebrewShortenedWeekdays",
+    "conformance_test.go::TestConformanceHumanReadable",
+    "testdata/conformance/cases/human_readable.json#hr-locale-bn",
+    "testdata/conformance/cases/human_readable.json#hr-locale-he-shortened-weekdays",
+    "testdata/conformance/cases/human_readable.json#hr-locale-ja",
+    "testdata/conformance/cases/human_readable.json#hr-locale-ru",
+]
+
+[[ability]]
+id = "rrule.human_readable_options"
+upstream = "RRule::humanReadable options (locale, fallback, date_formatter, explicit_infinite, include_start, start_time_only, include_until)"
+status = "covered"
+core = true
+tests = [
+    "human_test.go::TestHumanReadableEnglish",
+    "conformance_test.go::TestConformanceHumanReadable",
+    "testdata/conformance/cases/human_readable.json#hr-en-options-no-start-no-until",
+    "testdata/conformance/cases/human_readable.json#hr-en-start-time-only-hourly",
+    "testdata/conformance/cases/human_readable.json#hr-en-custom-date-formatter",
+    "testdata/conformance/cases/human_readable.json#hr-unknown-locale-fallback-fr",
+]
+
+[[ability]]
+id = "rrule.human_readable_use_intl"
+upstream = "RRule::humanReadable use_intl / IntlDateFormatter date formatting"
+status = "diverged"
+core = false
+reason = "The stdlib-only core package avoids C ICU bindings; dates default to ISO-8601 formatting (matching PHP's use_intl = false), and callers pass WithDateFormatter for locale-specific date formatting."
+tests = [
+    "human_test.go::TestHumanReadableEnglish",
+    "conformance_test.go::TestConformanceHumanReadable",
+    "testdata/conformance/cases/human_readable.json#hr-en-custom-date-formatter",
+]
+
+[[ability]]
+id = "rrule.human_readable_custom_path"
+upstream = "RRule::humanReadable custom_path (loading custom PHP translation files from disk)"
+status = "diverged"
+core = false
+reason = "Replaced by in-memory LocaleTable overrides via WithCustomLocale with strict locale-tag validation, eliminating arbitrary file inclusion and path traversal from untrusted locale strings."
+tests = [
+    "human_test.go::TestHumanReadableCustomOverrideAndErrors",
+]

@@ -394,7 +394,7 @@ func (r *RRule) RFCString(includeTimezone bool) string {
 		} else {
 			dt := r.dtstart
 			tzName := timezoneName(dt.Location())
-			if strings.ContainsRune(tzName, ':') {
+			if tzName == "" || strings.ContainsRune(tzName, ':') || strings.HasPrefix(tzName, "+") || strings.HasPrefix(tzName, "-") {
 				dt = dt.UTC()
 				tzName = "UTC"
 			}
@@ -721,6 +721,26 @@ func wallClockSecondsBetween(a, b time.Time) int64 {
 	return diff
 }
 
+// localDateTime builds a wall-clock time in loc for (year, yearday, hour,
+// minute, second). When the requested wall-clock falls inside a spring-forward
+// DST gap, Go's time.Date shifts backward into the pre-transition offset; this
+// helper advances forward across the gap to match PHP's DateTime::setTime and
+// RFC 5545 / rlanvin/php-rrule.
+func localDateTime(year, yearday, hour, minute, second int, loc *time.Location) time.Time {
+	t := time.Date(year, time.January, 1+yearday, hour, minute, second, 0, loc)
+	if loc == time.UTC {
+		return t
+	}
+	wantWall := time.Date(year, time.January, 1+yearday, hour, minute, second, 0, time.UTC)
+	gotWall := time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), 0, time.UTC)
+	if !gotWall.Equal(wantWall) {
+		if gap := wantWall.Sub(gotWall); gap > 0 {
+			return t.Add(gap)
+		}
+	}
+	return t
+}
+
 // All returns a lazy Go iterator yielding each occurrence in chronological
 // order. If an iteration step budget or year bound in [Limits] is exceeded, the
 // iterator yields a zero [time.Time] and [ErrLimitExceeded] and stops.
@@ -862,7 +882,7 @@ func (r *RRule) All() iter.Seq2[time.Time, error] {
 						continue
 					}
 					seen[key] = struct{}{}
-					occ := time.Date(year, time.January, 1+yd, tm[0], tm[1], tm[2], 0, loc)
+					occ := localDateTime(year, yd, tm[0], tm[1], tm[2], loc)
 					candidates = append(candidates, occ)
 				}
 				slices.SortFunc(candidates, func(a, b time.Time) int {
@@ -887,7 +907,7 @@ func (r *RRule) All() iter.Seq2[time.Time, error] {
 			} else {
 				for _, yd := range dayset {
 					for _, tm := range timeset {
-						occ := time.Date(year, time.January, 1+yd, tm[0], tm[1], tm[2], 0, loc)
+						occ := localDateTime(year, yd, tm[0], tm[1], tm[2], loc)
 						if r.until != nil && occ.After(*r.until) {
 							return
 						}

@@ -1,5 +1,5 @@
 tagline = "Go port of rlanvin/php-rrule: parse, validate, expand, and describe RFC 5545 recurrence rules and sets."
-lead = "Parses RFC 5545 RRULE strings and RSet blocks (RRULE, RDATE, EXRULE, EXDATE), expands occurrences lazily across timezones and DST, and renders human-readable descriptions in 18 locales. Ships a stdlib-only core package with bounded resource limits and a Laravel for Go adapter."
+lead = "Parses RFC 5545 RRULE strings and RSet blocks (RRULE, RDATE, EXRULE, EXDATE), expands occurrences lazily across timezones and DST, and renders human-readable descriptions in 18 locales. Ships a stdlib-only core package with bounded resource limits and a Laravel for Go adapter verified against 215 PHP fixtures."
 install = "go get github.com/bowerbird-si/laravel-go-rrule"
 
 [[feature]]

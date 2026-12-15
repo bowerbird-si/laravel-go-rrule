@@ -1,0 +1,13 @@
+{
+    "name": "bowerbird-si/laravel-rust-rrule-conformance",
+    "description": "The PHP oracle for laravel-rust-rrule's conformance fixtures.",
+    "type": "project",
+    "license": "MIT",
+    "require": {
+        "php": "^8.5",
+        "rlanvin/php-rrule": "3.0.0"
+    },
+    "config": {
+        "sort-packages": true
+    }
+}

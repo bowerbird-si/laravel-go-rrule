@@ -1,7 +1,7 @@
 # Conformance
 
 PHP is the oracle. The pinned PHP project in `php/` runs every case in `cases/` through
-rlanvin/php-rrule and writes the results to `fixtures/`. The Go tests compare the package's
+rlanvin/php-rrule and writes the results to `fixtures/`. The Rust tests compare the package's
 output with those fixtures.
 
 ```text
