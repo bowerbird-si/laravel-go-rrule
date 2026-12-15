@@ -3,6 +3,7 @@ package laravelrrule_test
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -237,5 +238,74 @@ func TestValidationRuleEndToEndHTTP(t *testing.T) {
 		rule.Field(&standalone.Spec, laravelrrule.Rule().WithLimits(rrule.DefaultLimits())),
 	); err != nil || len(errs) == 0 {
 		t.Errorf("standalone invalid = (%v, %v), want failure", errs, err)
+	}
+}
+
+func TestGateAdapterSecurityAndDeepClone(t *testing.T) {
+	// Oversized whitespace-only string fails validation; short blank still passes optional check.
+	var f struct {
+		Spec string `json:"spec"`
+	}
+	f.Spec = strings.Repeat(" ", rrule.DefaultMaxInputLength+10)
+	if errs, err := validation.Validate(context.Background(), &f,
+		rule.Field(&f.Spec, laravelrrule.Rule().WithLimits(rrule.DefaultLimits())),
+	); err != nil || len(errs) == 0 {
+		t.Errorf("oversized whitespace validation = (%v, %v), want validation failure", errs, err)
+	}
+	f.Spec = "   "
+	if errs, err := validation.Validate(context.Background(), &f,
+		rule.Field(&f.Spec, laravelrrule.Rule().WithLimits(rrule.DefaultLimits())),
+	); err != nil || len(errs) != 0 {
+		t.Errorf("short blank optional validation = (%v, %v), want pass", errs, err)
+	}
+
+	// Config.Validate works with historical year ranges independent of today's date,
+	// and rejects an invalid unused fallback locale.
+	histCfg := laravelrrule.DefaultConfig()
+	histCfg.Limits.MinYear = 1990
+	histCfg.Limits.MaxYear = 2000
+	if err := histCfg.Validate(); err != nil {
+		t.Errorf("historical year range Config.Validate() failed: %v", err)
+	}
+	badFB := laravelrrule.DefaultConfig()
+	badFB.Locale = "en"
+	badFB.FallbackLocale = "xx"
+	if err := badFB.Validate(); err == nil {
+		t.Errorf("invalid unused FallbackLocale Config.Validate() = nil, want error")
+	}
+
+	// Mutating nested PluralForms.Exact maps on original or exported Config does not affect Service.
+	customExact := map[string]string{"1": "every single day"}
+	app, err := laravel.New(laravel.Options{
+		Packages: []laravel.Package{
+			laravelrrule.New(func(cfg *laravelrrule.Config) {
+				cfg.Locale = "en_US"
+				cfg.CustomLocales = map[string]rrule.LocaleTable{
+					"en_US": {Daily: rrule.PluralForms{Exact: customExact, Else: "every %{interval} days"}},
+				}
+			}),
+		},
+	})
+	if err != nil {
+		t.Fatalf("laravel.New: %v", err)
+	}
+	ctx := app.Context(context.Background())
+	svc := laravelrrule.From(ctx)
+
+	// Mutate caller's map AND exported Config's map.
+	customExact["1"] = "MUTATED_ORIGINAL"
+	exported := svc.Config()
+	exported.CustomLocales["en_US"].Daily.Exact["1"] = "MUTATED_EXPORTED"
+
+	parsed, err := svc.Parse(ctx, "DTSTART:20260101T090000Z\nRRULE:FREQ=DAILY;COUNT=2")
+	if err != nil {
+		t.Fatalf("svc.Parse: %v", err)
+	}
+	got, err := svc.HumanReadable(parsed, rrule.WithIncludeStart(false))
+	if err != nil {
+		t.Fatalf("svc.HumanReadable: %v", err)
+	}
+	if got != "every single day, 2 times" {
+		t.Errorf("HumanReadable after mutating caller/exported maps = %q, want %q", got, "every single day, 2 times")
 	}
 }

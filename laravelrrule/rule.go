@@ -78,6 +78,13 @@ func (r ValidationRule) WithLimits(limits rrule.Limits) ValidationRule {
 	return r
 }
 
+// Implicit reports true so [Validate] can reject oversized blank strings that
+// exceed [rrule.Limits.MaxInputLength] while still skipping missing, nil, and
+// short blank values when not paired with rule.Required.
+func (r ValidationRule) Implicit() bool {
+	return true
+}
+
 // Validate checks that field carries a valid RFC 5545 recurrence string (or
 // defined string type). Missing, nil, or blank string values are skipped unless
 // paired with rule.Required; non-string values fail validation.
@@ -87,15 +94,22 @@ func (r ValidationRule) Validate(ctx context.Context, field validation.Field) er
 	}
 
 	msg := r.message
+	maxBytes := rrule.DefaultMaxInputLength
 	var svc *Service
 	if r.limits != nil {
 		if msg == "" {
 			msg = DefaultValidationMessage
 		}
+		if r.limits.MaxInputLength > 0 {
+			maxBytes = r.limits.MaxInputLength
+		}
 	} else {
 		svc = From(ctx)
 		if msg == "" {
 			msg = svc.message
+		}
+		if svc.limits.MaxInputLength > 0 {
+			maxBytes = svc.limits.MaxInputLength
 		}
 	}
 
@@ -104,6 +118,9 @@ func (r ValidationRule) Validate(ctx context.Context, field validation.Field) er
 		return nil
 	}
 	if !ok {
+		return field.Fail(msg)
+	}
+	if len(text) > maxBytes {
 		return field.Fail(msg)
 	}
 	if strings.TrimSpace(text) == "" {

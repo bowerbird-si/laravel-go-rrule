@@ -1,20 +1,56 @@
+// Ported from rlanvin/php-rrule v3.0.0 (93a083db12dcb6f58e4840392a22e158ce96f1ff)
+// Source: https://github.com/rlanvin/php-rrule
+// Licence: MIT (see NOTICE).
+
 package rrule
 
 import (
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 )
 
-// NormalizeTime truncates sub-second precision from t so date comparisons match
-// RFC 5545 second granularity and PHP's RRule::parseDate().
+// NormalizeTime truncates sub-second precision from t without altering its
+// instant or timezone offset (preserving distinct fall-back DST instants),
+// matching RFC 5545 second granularity and PHP's RRule::parseDate().
 func NormalizeTime(t time.Time) time.Time {
-	loc := t.Location()
+	if t.Location() == nil {
+		t = t.In(time.UTC)
+	}
+	t = t.Round(0)
+	if ns := t.Nanosecond(); ns != 0 {
+		t = t.Add(-time.Duration(ns))
+	}
+	return t
+}
+
+// localWallTime builds a wall-clock time in loc. When the requested wall-clock
+// time falls inside a spring-forward DST gap, Go's time.Date shifts backward
+// into the pre-transition offset; this helper advances forward across the gap
+// to match PHP's DateTime::setTime and RFC 5545 / rlanvin/php-rrule.
+//
+// The second return value reports the forward shift applied (a DST
+// spring-forward gap or 1s for leap second 60), or 0 if unshifted.
+func localWallTime(year int, month time.Month, day, hour, minute, second int, loc *time.Location) (time.Time, time.Duration) {
 	if loc == nil {
 		loc = time.UTC
 	}
-	return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), 0, loc)
+	var shift time.Duration
+	if second >= 60 {
+		shift = time.Duration(second-59) * time.Second
+	}
+	t := time.Date(year, month, day, hour, minute, second, 0, loc)
+	if loc == time.UTC {
+		return t, shift
+	}
+	wantWall := time.Date(year, month, day, hour, minute, second, 0, time.UTC)
+	gotWall := time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), 0, time.UTC)
+	if !gotWall.Equal(wantWall) {
+		if gap := wantWall.Sub(gotWall); gap > 0 {
+			return t.Add(gap), shift + gap
+		}
+	}
+	return t, shift
 }
 
 // ParseTimeZone resolves an IANA timezone name, a Windows timezone name (via
@@ -26,12 +62,12 @@ func NormalizeTime(t time.Time) time.Time {
 //
 // PHP equivalent: RfcParser::parseTimeZone($tzid).
 func ParseTimeZone(tzid string) (*time.Location, error) {
+	if len(tzid) > MaxTimezoneLength {
+		return nil, fmt.Errorf("%w: timezone length %d exceeds %d", ErrInvalidTimezone, len(tzid), MaxTimezoneLength)
+	}
 	tzid = strings.TrimSpace(tzid)
 	if tzid == "" {
 		return nil, fmt.Errorf("%w: empty timezone", ErrInvalidTimezone)
-	}
-	if len(tzid) > MaxTimezoneLength {
-		return nil, fmt.Errorf("%w: timezone length %d exceeds %d", ErrInvalidTimezone, len(tzid), MaxTimezoneLength)
 	}
 	if strings.ContainsRune(tzid, 0) || strings.Contains(tzid, "..") || strings.ContainsRune(tzid, '\\') || strings.HasPrefix(tzid, "/") {
 		return nil, fmt.Errorf("%w: illegal timezone %q", ErrInvalidTimezone, tzid)
@@ -79,9 +115,9 @@ func parseFixedOffsetZone(s string) (*time.Location, bool) {
 	} else {
 		hhStr, mmStr = s[1:3], s[3:5]
 	}
-	hh, err1 := strconv.Atoi(hhStr)
-	mm, err2 := strconv.Atoi(mmStr)
-	if err1 != nil || err2 != nil || hh < 0 || hh > 23 || mm < 0 || mm > 59 {
+	hh, ok1 := parseTwoDigits(hhStr)
+	mm, ok2 := parseTwoDigits(mmStr)
+	if !ok1 || !ok2 || hh > 23 || mm > 59 {
 		return nil, false
 	}
 	sign := 1
@@ -91,6 +127,13 @@ func parseFixedOffsetZone(s string) (*time.Location, bool) {
 	offset := sign * (hh*3600 + mm*60)
 	name := fmt.Sprintf("%c%02d:%02d", s[0], hh, mm)
 	return time.FixedZone(name, offset), true
+}
+
+func parseTwoDigits(s string) (int, bool) {
+	if len(s) != 2 || s[0] < '0' || s[0] > '9' || s[1] < '0' || s[1] > '9' {
+		return 0, false
+	}
+	return int(s[0]-'0')*10 + int(s[1]-'0'), true
 }
 
 // parseRFCDateValue parses an RFC 5545 DATE or DATE-TIME value:
@@ -110,7 +153,8 @@ func parseRFCDateValue(val string, loc *time.Location) (time.Time, bool, bool, e
 		if !ok {
 			return time.Time{}, false, false, fmt.Errorf("%w: invalid RFC date %q", ErrInvalidDate, val)
 		}
-		return time.Date(y, time.Month(m), d, 0, 0, 0, 0, loc), false, false, nil
+		t, _ := localWallTime(y, time.Month(m), d, 0, 0, 0, loc)
+		return t, false, false, nil
 	case 15:
 		if val[8] != 'T' && val[8] != 't' {
 			return time.Time{}, false, false, fmt.Errorf("%w: invalid RFC date-time %q", ErrInvalidDate, val)
@@ -120,7 +164,8 @@ func parseRFCDateValue(val string, loc *time.Location) (time.Time, bool, bool, e
 		if !ok1 || !ok2 {
 			return time.Time{}, false, false, fmt.Errorf("%w: invalid RFC date-time %q", ErrInvalidDate, val)
 		}
-		return time.Date(y, time.Month(m), d, hh, mm, ss, 0, loc), true, false, nil
+		t, _ := localWallTime(y, time.Month(m), d, hh, mm, ss, loc)
+		return t, true, false, nil
 	case 16:
 		if (val[8] != 'T' && val[8] != 't') || (val[15] != 'Z' && val[15] != 'z') {
 			return time.Time{}, false, false, fmt.Errorf("%w: invalid RFC UTC date-time %q", ErrInvalidDate, val)
@@ -179,9 +224,12 @@ func parseHHMMSS(s string) (int, int, int, bool) {
 //
 // PHP equivalent: RRule::parseDate($date).
 func ParseDate(input string, defaultLoc *time.Location) (time.Time, error) {
+	if len(input) > 128 {
+		return time.Time{}, fmt.Errorf("%w: date input length %d exceeds max 128", ErrInvalidDate, len(input))
+	}
 	s := strings.TrimSpace(input)
-	if s == "" || len(s) > 128 {
-		return time.Time{}, fmt.Errorf("%w: %q", ErrInvalidDate, input)
+	if s == "" {
+		return time.Time{}, fmt.Errorf("%w: empty date", ErrInvalidDate)
 	}
 	if defaultLoc == nil {
 		defaultLoc = time.UTC
@@ -222,8 +270,9 @@ func ParseDate(input string, defaultLoc *time.Location) (time.Time, error) {
 		"2006-01-02",
 	}
 	for _, layout := range localLayouts {
-		if t, err := time.ParseInLocation(layout, s, defaultLoc); err == nil {
-			return NormalizeTime(t), nil
+		if u, err := time.Parse(layout, s); err == nil {
+			t, _ := localWallTime(u.Year(), u.Month(), u.Day(), u.Hour(), u.Minute(), u.Second(), defaultLoc)
+			return t, nil
 		}
 	}
 

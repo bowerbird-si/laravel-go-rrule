@@ -1,0 +1,8 @@
+go test fuzz v1
+string("22")
+int64(58)
+int64(158)
+int64(1700000000)
+string("\a\a")
+string("1d10")
+string("2")

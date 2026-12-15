@@ -1,9 +1,14 @@
+// Ported from rlanvin/php-rrule v3.0.0 (93a083db12dcb6f58e4840392a22e158ce96f1ff)
+// Source: https://github.com/rlanvin/php-rrule
+// Licence: MIT (see NOTICE).
+
 package rrule
 
 import (
 	"container/heap"
 	"fmt"
 	"iter"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -14,7 +19,10 @@ import (
 // (RDATE), exclusion rules (EXRULE), and single exclusion dates (EXDATE) into
 // one sorted, deduplicated recurrence stream.
 //
-// An *RSet is safe for concurrent use by multiple goroutines.
+// An *RSet is safe for concurrent use by multiple goroutines. Adding a nested
+// *RSet via [RSet.AddRRule] or [RSet.AddExRule] captures an immutable
+// point-in-time snapshot so later mutations to the child set cannot alter the
+// parent or exceed its [Limits.MaxNestingDepth].
 //
 // PHP equivalent: RRule\RSet.
 type RSet struct {
@@ -23,10 +31,13 @@ type RSet struct {
 	defaultLoc *time.Location
 	now        func() time.Time
 
-	rrules  []Recurrence
-	exrules []Recurrence
-	rdates  []time.Time
-	exdates []time.Time
+	rrules     []Recurrence
+	exrules    []Recurrence
+	rdates     []time.Time
+	exdates    []time.Time
+	maxDepth   int
+	totalNodes int
+	frozen     bool
 }
 
 // NewSet creates an empty [*RSet] configured with opts.
@@ -51,6 +62,10 @@ func NewSet(opts ...Option) (*RSet, error) {
 func ParseSet(input string, opts ...Option) (*RSet, error) {
 	cfg, err := buildConfig(opts)
 	if err != nil {
+		return nil, err
+	}
+
+	if err := validateRawInput(input, cfg.limits); err != nil {
 		return nil, err
 	}
 
@@ -183,36 +198,190 @@ func ParseSet(input string, opts ...Option) (*RSet, error) {
 		}
 	}
 
-	for _, d := range rdates {
-		if err := set.AddDate(d); err != nil {
-			return nil, err
+	if len(rdates) > 0 {
+		normDates := make([]time.Time, len(rdates))
+		for i, d := range rdates {
+			norm := NormalizeTime(d)
+			if norm.Year() < cfg.limits.MinYear || norm.Year() > cfg.limits.MaxYear {
+				return nil, fmt.Errorf("%w: RDATE year %d outside [%d, %d]", ErrInvalidDate, norm.Year(), cfg.limits.MinYear, cfg.limits.MaxYear)
+			}
+			normDates[i] = norm
 		}
+		slices.SortFunc(normDates, time.Time.Compare)
+		set.rdates = normDates
 	}
-	for _, d := range exdates {
-		if err := set.AddExDate(d); err != nil {
-			return nil, err
+	if len(exdates) > 0 {
+		normEx := make([]time.Time, len(exdates))
+		for i, d := range exdates {
+			norm := NormalizeTime(d)
+			if norm.Year() < cfg.limits.MinYear || norm.Year() > cfg.limits.MaxYear {
+				return nil, fmt.Errorf("%w: EXDATE year %d outside [%d, %d]", ErrInvalidDate, norm.Year(), cfg.limits.MinYear, cfg.limits.MaxYear)
+			}
+			normEx[i] = norm
 		}
+		slices.SortFunc(normEx, time.Time.Compare)
+		set.exdates = normEx
 	}
 
 	return set, nil
 }
 
+func isNilRecurrence(r Recurrence) bool {
+	if r == nil {
+		return true
+	}
+	switch v := r.(type) {
+	case *RRule:
+		return v == nil
+	case *RSet:
+		return v == nil
+	default:
+		rv := reflect.ValueOf(r)
+		switch rv.Kind() {
+		case reflect.Pointer, reflect.Interface, reflect.Slice, reflect.Map, reflect.Func, reflect.Chan:
+			return rv.IsNil()
+		}
+		return false
+	}
+}
+
+// snapshot captures an immutable point-in-time copy of s. Because any nested
+// *RSet already stored inside s is itself a frozen snapshot, snapshot acquires
+// only s.mu.RLock and never nests locks.
+func (s *RSet) snapshot() *RSet {
+	s.mu.RLock()
+	snap := &RSet{
+		limits:     s.limits,
+		defaultLoc: s.defaultLoc,
+		now:        s.now,
+		rrules:     slices.Clone(s.rrules),
+		exrules:    slices.Clone(s.exrules),
+		rdates:     slices.Clone(s.rdates),
+		exdates:    slices.Clone(s.exdates),
+		maxDepth:   s.maxDepth,
+		totalNodes: s.totalNodes,
+		frozen:     true,
+	}
+	s.mu.RUnlock()
+	return snap
+}
+
+func (s *RSet) cloneDetached() *RSet {
+	snap := s.snapshot()
+	snap.frozen = false
+	return snap
+}
+
+func cloneRecurrenceSlice(in []Recurrence) []Recurrence {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]Recurrence, len(in))
+	for i, r := range in {
+		if cs, ok := r.(*RSet); ok {
+			out[i] = cs.cloneDetached()
+		} else {
+			out[i] = r
+		}
+	}
+	return out
+}
+
+func (s *RSet) maxTotalNodes() int {
+	return s.limits.MaxRules * (s.limits.MaxNestingDepth + 1)
+}
+
+func validateSnapshotYears(snap *RSet, minYear, maxYear int) error {
+	for _, d := range snap.rdates {
+		if d.Year() < minYear || d.Year() > maxYear {
+			return fmt.Errorf("%w: nested RDATE year %d outside [%d, %d]", ErrInvalidDate, d.Year(), minYear, maxYear)
+		}
+	}
+	for _, d := range snap.exdates {
+		if d.Year() < minYear || d.Year() > maxYear {
+			return fmt.Errorf("%w: nested EXDATE year %d outside [%d, %d]", ErrInvalidDate, d.Year(), minYear, maxYear)
+		}
+	}
+	for _, r := range snap.rrules {
+		if cs, ok := r.(*RSet); ok {
+			if err := validateSnapshotYears(cs, minYear, maxYear); err != nil {
+				return err
+			}
+		}
+	}
+	for _, r := range snap.exrules {
+		if cs, ok := r.(*RSet); ok {
+			if err := validateSnapshotYears(cs, minYear, maxYear); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // AddRRule adds an inclusion recurrence ([*RRule] or nested [*RSet]) to s.
+// When r is an [*RSet], an immutable snapshot of r is captured before attaching
+// so subsequent mutations to r do not modify s or exceed [Limits.MaxNestingDepth].
 //
 // PHP equivalent: RSet::addRRule($rrule).
 func (s *RSet) AddRRule(r Recurrence) error {
-	if r == nil {
+	return s.addRecurrence(r, false)
+}
+
+func (s *RSet) addRecurrence(r Recurrence, exclusion bool) error {
+	if isNilRecurrence(r) {
 		return fmt.Errorf("%w: recurrence cannot be nil", ErrInvalidRule)
 	}
+
+	var toStore Recurrence = r
+	addDepth := 0
+	addNodes := 1
+
+	if child, ok := r.(*RSet); ok {
+		if child == s {
+			return fmt.Errorf("%w: cyclic RSet nesting", ErrInvalidRule)
+		}
+		snap := child.snapshot()
+		toStore = snap
+		addDepth = 1 + snap.maxDepth
+		addNodes = 1 + snap.totalNodes
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.rrules) >= s.limits.MaxRules {
-		return fmt.Errorf("%w: RRULE count exceeds max %d", ErrLimitExceeded, s.limits.MaxRules)
+	if s.frozen {
+		return fmt.Errorf("%w: cannot mutate an immutable nested RSet snapshot", ErrInvalidRule)
 	}
-	if err := s.checkNestingLocked(r); err != nil {
-		return err
+	if exclusion {
+		if len(s.exrules) >= s.limits.MaxRules {
+			return fmt.Errorf("%w: EXRULE count exceeds max %d", ErrLimitExceeded, s.limits.MaxRules)
+		}
+	} else {
+		if len(s.rrules) >= s.limits.MaxRules {
+			return fmt.Errorf("%w: RRULE count exceeds max %d", ErrLimitExceeded, s.limits.MaxRules)
+		}
 	}
-	s.rrules = append(s.rrules, r)
+	if addDepth > s.limits.MaxNestingDepth {
+		return fmt.Errorf("%w: RSet nesting depth %d exceeds max %d", ErrLimitExceeded, addDepth, s.limits.MaxNestingDepth)
+	}
+	if maxNodes := s.maxTotalNodes(); s.totalNodes+addNodes > maxNodes {
+		return fmt.Errorf("%w: total nested rules %d exceeds max %d", ErrLimitExceeded, s.totalNodes+addNodes, maxNodes)
+	}
+	if snap, ok := toStore.(*RSet); ok {
+		if err := validateSnapshotYears(snap, s.limits.MinYear, s.limits.MaxYear); err != nil {
+			return err
+		}
+	}
+
+	if exclusion {
+		s.exrules = append(s.exrules, toStore)
+	} else {
+		s.rrules = append(s.rrules, toStore)
+	}
+	if addDepth > s.maxDepth {
+		s.maxDepth = addDepth
+	}
+	s.totalNodes += addNodes
 	return nil
 }
 
@@ -226,32 +395,22 @@ func (s *RSet) AddRRuleString(str string, opts ...Option) error {
 	return s.AddRRule(r)
 }
 
-// RRules returns a shallow copy of the inclusion rules in s.
+// RRules returns a defensive copy of the inclusion rules in s. Any nested [*RSet]
+// entries are returned as detached copies.
 //
 // PHP equivalent: RSet::getRRules().
 func (s *RSet) RRules() []Recurrence {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return slices.Clone(s.rrules)
+	return cloneRecurrenceSlice(s.rrules)
 }
 
 // AddExRule adds an exclusion recurrence ([*RRule] or nested [*RSet]) to s.
+// When r is an [*RSet], an immutable snapshot of r is captured before attaching.
 //
 // PHP equivalent: RSet::addExRule($rrule).
 func (s *RSet) AddExRule(r Recurrence) error {
-	if r == nil {
-		return fmt.Errorf("%w: exclusion recurrence cannot be nil", ErrInvalidRule)
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.exrules) >= s.limits.MaxRules {
-		return fmt.Errorf("%w: EXRULE count exceeds max %d", ErrLimitExceeded, s.limits.MaxRules)
-	}
-	if err := s.checkNestingLocked(r); err != nil {
-		return err
-	}
-	s.exrules = append(s.exrules, r)
-	return nil
+	return s.addRecurrence(r, true)
 }
 
 // AddExRuleString parses an RFC 5545 EXRULE/RRULE string and adds it as an exclusion rule.
@@ -264,60 +423,14 @@ func (s *RSet) AddExRuleString(str string, opts ...Option) error {
 	return s.AddExRule(r)
 }
 
-// ExRules returns a shallow copy of the exclusion rules in s.
+// ExRules returns a defensive copy of the exclusion rules in s. Any nested
+// [*RSet] entries are returned as detached copies.
 //
 // PHP equivalent: RSet::getExRules().
 func (s *RSet) ExRules() []Recurrence {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return slices.Clone(s.exrules)
-}
-
-func (s *RSet) checkNestingLocked(r Recurrence) error {
-	child, ok := r.(*RSet)
-	if !ok {
-		return nil
-	}
-	if child == s {
-		return fmt.Errorf("%w: cyclic RSet nesting", ErrInvalidRule)
-	}
-	depth, err := child.subtreeDepth(s, 1, s.limits.MaxNestingDepth)
-	if err != nil {
-		return err
-	}
-	if depth > s.limits.MaxNestingDepth {
-		return fmt.Errorf("%w: RSet nesting depth %d exceeds max %d", ErrLimitExceeded, depth, s.limits.MaxNestingDepth)
-	}
-	return nil
-}
-
-func (s *RSet) subtreeDepth(root *RSet, cur, maxDepth int) (int, error) {
-	if cur > maxDepth {
-		return cur, fmt.Errorf("%w: RSet nesting depth exceeds max %d", ErrLimitExceeded, maxDepth)
-	}
-	s.mu.RLock()
-	rrules := slices.Clone(s.rrules)
-	exrules := slices.Clone(s.exrules)
-	s.mu.RUnlock()
-
-	maxSeen := cur
-	for _, child := range append(rrules, exrules...) {
-		cs, ok := child.(*RSet)
-		if !ok {
-			continue
-		}
-		if cs == root || cs == s {
-			return 0, fmt.Errorf("%w: cyclic RSet nesting", ErrInvalidRule)
-		}
-		d, err := cs.subtreeDepth(root, cur+1, maxDepth)
-		if err != nil {
-			return 0, err
-		}
-		if d > maxSeen {
-			maxSeen = d
-		}
-	}
-	return maxSeen, nil
+	return cloneRecurrenceSlice(s.exrules)
 }
 
 // AddDate adds a single inclusion date (RDATE) to s.
@@ -327,6 +440,12 @@ func (s *RSet) AddDate(d time.Time) error {
 	norm := NormalizeTime(d)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.frozen {
+		return fmt.Errorf("%w: cannot mutate an immutable nested RSet snapshot", ErrInvalidRule)
+	}
+	if norm.Year() < s.limits.MinYear || norm.Year() > s.limits.MaxYear {
+		return fmt.Errorf("%w: RDATE year %d outside [%d, %d]", ErrInvalidDate, norm.Year(), s.limits.MinYear, s.limits.MaxYear)
+	}
 	if len(s.rdates) >= s.limits.MaxDates {
 		return fmt.Errorf("%w: RDATE count exceeds max %d", ErrLimitExceeded, s.limits.MaxDates)
 	}
@@ -341,6 +460,9 @@ func (s *RSet) RemoveDate(d time.Time) {
 	norm := NormalizeTime(d)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.frozen {
+		return
+	}
 	for i, existing := range s.rdates {
 		if existing.Equal(norm) {
 			s.rdates = slices.Delete(s.rdates, i, i+1)
@@ -355,6 +477,9 @@ func (s *RSet) RemoveDate(d time.Time) {
 func (s *RSet) ClearDates() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.frozen {
+		return
+	}
 	s.rdates = nil
 }
 
@@ -374,6 +499,12 @@ func (s *RSet) AddExDate(d time.Time) error {
 	norm := NormalizeTime(d)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.frozen {
+		return fmt.Errorf("%w: cannot mutate an immutable nested RSet snapshot", ErrInvalidRule)
+	}
+	if norm.Year() < s.limits.MinYear || norm.Year() > s.limits.MaxYear {
+		return fmt.Errorf("%w: EXDATE year %d outside [%d, %d]", ErrInvalidDate, norm.Year(), s.limits.MinYear, s.limits.MaxYear)
+	}
 	if len(s.exdates) >= s.limits.MaxDates {
 		return fmt.Errorf("%w: EXDATE count exceeds max %d", ErrLimitExceeded, s.limits.MaxDates)
 	}
@@ -388,6 +519,9 @@ func (s *RSet) RemoveExDate(d time.Time) {
 	norm := NormalizeTime(d)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.frozen {
+		return
+	}
 	for i, existing := range s.exdates {
 		if existing.Equal(norm) {
 			s.exdates = slices.Delete(s.exdates, i, i+1)
@@ -402,6 +536,9 @@ func (s *RSet) RemoveExDate(d time.Time) {
 func (s *RSet) ClearExDates() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.frozen {
+		return
+	}
 	s.exdates = nil
 }
 
@@ -415,9 +552,7 @@ func (s *RSet) ExDates() []time.Time {
 }
 
 func insertSortedTime(slice []time.Time, t time.Time) []time.Time {
-	idx, _ := slices.BinarySearchFunc(slice, t, func(a, b time.Time) int {
-		return a.Compare(b)
-	})
+	idx, _ := slices.BinarySearchFunc(slice, t, time.Time.Compare)
 	return slices.Insert(slice, idx, t)
 }
 
@@ -433,8 +568,9 @@ func (s *RSet) IsFinite() bool {
 // PHP equivalent: RSet::isInfinite().
 func (s *RSet) IsInfinite() bool {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-	for _, r := range s.rrules {
+	rrules := slices.Clone(s.rrules)
+	s.mu.RUnlock()
+	for _, r := range rrules {
 		if r.IsInfinite() {
 			return true
 		}
@@ -443,10 +579,19 @@ func (s *RSet) IsInfinite() bool {
 }
 
 // OccursAt reports whether date is included by an RRULE or RDATE and not
-// excluded by any EXRULE or EXDATE.
+// excluded by any EXRULE or EXDATE. All child checks share s's
+// [Limits.MaxIterations] budget.
 //
 // PHP equivalent: RSet::occursAt($date).
 func (s *RSet) OccursAt(date time.Time) (bool, error) {
+	budget := &stepBudget{limit: s.limits.MaxIterations}
+	return s.occursAtWithBudget(date, budget)
+}
+
+func (s *RSet) occursAtWithBudget(date time.Time, budget *stepBudget) (bool, error) {
+	if err := budget.charge(1); err != nil {
+		return false, err
+	}
 	d := NormalizeTime(date)
 
 	s.mu.RLock()
@@ -454,18 +599,32 @@ func (s *RSet) OccursAt(date time.Time) (bool, error) {
 	rrules := slices.Clone(s.rrules)
 	exdates := slices.Clone(s.exdates)
 	exrules := slices.Clone(s.exrules)
+	limits := s.limits
 	s.mu.RUnlock()
 
-	occurs := false
-	for _, rd := range rdates {
-		if rd.Equal(d) {
-			occurs = true
-			break
+	if d.Year() < limits.MinYear || d.Year() > limits.MaxYear {
+		if s.IsInfinite() {
+			return false, fmt.Errorf("%w: date year %d outside [%d, %d]", ErrLimitExceeded, d.Year(), limits.MinYear, limits.MaxYear)
 		}
+		return false, nil
+	}
+
+	occurs := false
+	if _, found := slices.BinarySearchFunc(rdates, d, time.Time.Compare); found {
+		occurs = true
 	}
 	if !occurs {
 		for _, r := range rrules {
-			ok, err := r.OccursAt(d)
+			var ok bool
+			var err error
+			if br, hasBudget := r.(budgetedRecurrence); hasBudget {
+				ok, err = br.occursAtWithBudget(d, budget)
+			} else {
+				if err := budget.charge(1); err != nil {
+					return false, err
+				}
+				ok, err = r.OccursAt(d)
+			}
 			if err != nil {
 				return false, err
 			}
@@ -479,13 +638,20 @@ func (s *RSet) OccursAt(date time.Time) (bool, error) {
 		return false, nil
 	}
 
-	for _, exd := range exdates {
-		if exd.Equal(d) {
-			return false, nil
-		}
+	if _, found := slices.BinarySearchFunc(exdates, d, time.Time.Compare); found {
+		return false, nil
 	}
 	for _, exr := range exrules {
-		ok, err := exr.OccursAt(d)
+		var ok bool
+		var err error
+		if br, hasBudget := exr.(budgetedRecurrence); hasBudget {
+			ok, err = br.occursAtWithBudget(d, budget)
+		} else {
+			if err := budget.charge(1); err != nil {
+				return false, err
+			}
+			ok, err = exr.OccursAt(d)
+		}
 		if err != nil {
 			return false, err
 		}
@@ -607,12 +773,17 @@ func sliceSeq(dates []time.Time) iter.Seq2[time.Time, error] {
 }
 
 // All returns a lazy Go iterator merging all inclusion rules/dates in
-// chronological order while deduplicating and filtering out all exclusion
-// rules/dates. Total merge and exclusion steps are bounded by
-// [Limits.MaxIterations].
+// strictly chronological, deduplicated order while filtering out all exclusion
+// rules/dates. Total child initialization, expansion, merge, and exclusion steps
+// share one [Limits.MaxIterations] budget.
 //
 // PHP equivalent: RSet::getIterator().
 func (s *RSet) All() iter.Seq2[time.Time, error] {
+	budget := &stepBudget{limit: s.limits.MaxIterations}
+	return s.allWithBudget(budget)
+}
+
+func (s *RSet) allWithBudget(budget *stepBudget) iter.Seq2[time.Time, error] {
 	return func(yield func(time.Time, error) bool) {
 		s.mu.RLock()
 		rdates := slices.Clone(s.rdates)
@@ -634,6 +805,9 @@ func (s *RSet) All() iter.Seq2[time.Time, error] {
 		seqNum := 0
 
 		attach := func(h *streamHeap, seq iter.Seq2[time.Time, error]) error {
+			if err := budget.charge(1); err != nil {
+				return err
+			}
 			next, stop := iter.Pull2(seq)
 			stops = append(stops, stop)
 			t, err, ok := next()
@@ -648,6 +822,13 @@ func (s *RSet) All() iter.Seq2[time.Time, error] {
 			return nil
 		}
 
+		childSeq := func(r Recurrence) iter.Seq2[time.Time, error] {
+			if br, ok := r.(budgetedRecurrence); ok {
+				return br.allWithBudget(budget)
+			}
+			return r.All()
+		}
+
 		if len(rdates) > 0 {
 			if err := attach(&rHeap, sliceSeq(rdates)); err != nil {
 				yield(time.Time{}, err)
@@ -655,7 +836,7 @@ func (s *RSet) All() iter.Seq2[time.Time, error] {
 			}
 		}
 		for _, r := range rrules {
-			if err := attach(&rHeap, r.All()); err != nil {
+			if err := attach(&rHeap, childSeq(r)); err != nil {
 				yield(time.Time{}, err)
 				return
 			}
@@ -667,7 +848,7 @@ func (s *RSet) All() iter.Seq2[time.Time, error] {
 			}
 		}
 		for _, ex := range exrules {
-			if err := attach(&exHeap, ex.All()); err != nil {
+			if err := attach(&exHeap, childSeq(ex)); err != nil {
 				yield(time.Time{}, err)
 				return
 			}
@@ -681,26 +862,31 @@ func (s *RSet) All() iter.Seq2[time.Time, error] {
 				if err != nil {
 					return time.Time{}, err
 				}
+				if t.Before(val) {
+					return time.Time{}, fmt.Errorf("%w: non-chronological child recurrence stream", ErrInvalidRule)
+				}
 				node.cur = t
 				heap.Push(h, node)
 			}
 			return val, nil
 		}
 
-		steps := 0
 		hasPrev := false
 		var prev time.Time
 
 		for rHeap.Len() > 0 {
-			steps++
-			if steps > limits.MaxIterations {
-				yield(time.Time{}, fmt.Errorf("%w: RSet exceeded max iterations (%d)", ErrLimitExceeded, limits.MaxIterations))
+			if err := budget.charge(1); err != nil {
+				yield(time.Time{}, err)
 				return
 			}
 
 			occ, err := popAndAdvance(&rHeap)
 			if err != nil {
 				yield(time.Time{}, err)
+				return
+			}
+			if occ.Year() < limits.MinYear || occ.Year() > limits.MaxYear {
+				yield(time.Time{}, fmt.Errorf("%w: occurrence year %d outside [%d, %d]", ErrLimitExceeded, occ.Year(), limits.MinYear, limits.MaxYear))
 				return
 			}
 
@@ -712,9 +898,8 @@ func (s *RSet) All() iter.Seq2[time.Time, error] {
 			for exHeap.Len() > 0 {
 				top := exHeap[0].cur
 				if top.Before(occ) {
-					steps++
-					if steps > limits.MaxIterations {
-						yield(time.Time{}, fmt.Errorf("%w: RSet exclusion scan exceeded max iterations (%d)", ErrLimitExceeded, limits.MaxIterations))
+					if err := budget.charge(1); err != nil {
+						yield(time.Time{}, err)
 						return
 					}
 					if _, err := popAndAdvance(&exHeap); err != nil {

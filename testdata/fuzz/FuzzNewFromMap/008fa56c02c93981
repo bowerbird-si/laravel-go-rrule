@@ -1,0 +1,8 @@
+go test fuzz v1
+string("MONTH+Y")
+int64(2)
+int64(-77)
+int64(1767225691)
+string("\xec\x8c\xd9")
+string("")
+string("0")

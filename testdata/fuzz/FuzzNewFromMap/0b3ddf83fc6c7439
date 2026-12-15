@@ -1,0 +1,8 @@
+go test fuzz v1
+string("DAILY")
+int64(58)
+int64(158)
+int64(1700000000)
+string("MO")
+string("1d10")
+string("0")

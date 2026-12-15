@@ -1,3 +1,7 @@
+// Ported from rlanvin/php-rrule v3.0.0 (93a083db12dcb6f58e4840392a22e158ce96f1ff)
+// Source: https://github.com/rlanvin/php-rrule
+// Licence: MIT (see NOTICE).
+
 package rrule
 
 import (

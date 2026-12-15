@@ -1,3 +1,7 @@
+// Ported from rlanvin/php-rrule v3.0.0 (93a083db12dcb6f58e4840392a22e158ce96f1ff)
+// Source: https://github.com/rlanvin/php-rrule
+// Licence: MIT (see NOTICE).
+
 package rrule
 
 import (
@@ -11,6 +15,49 @@ import (
 
 // Version is the current package version.
 const Version = "0.1.0-dev"
+
+// stepBudget tracks aggregate expansion and query work across a rule or set.
+type stepBudget struct {
+	used  int
+	limit int
+}
+
+func (b *stepBudget) charge(n int) error {
+	if n > b.limit-b.used {
+		b.used = b.limit + 1
+		return fmt.Errorf("%w: exceeded max iterations (%d)", ErrLimitExceeded, b.limit)
+	}
+	b.used += n
+	return nil
+}
+
+// budgetedRecurrence is implemented by *RRule and *RSet so parent sets share a
+// single operation budget across all nested children.
+type budgetedRecurrence interface {
+	allWithBudget(budget *stepBudget) iter.Seq2[time.Time, error]
+	occursAtWithBudget(date time.Time, budget *stepBudget) (bool, error)
+}
+
+// timeRange represents a Cartesian product of sorted, deduplicated hours,
+// minutes, and seconds without materializing it into a slice.
+type timeRange struct {
+	hours   []int
+	minutes []int
+	seconds []int
+}
+
+func (tr timeRange) len() int {
+	return len(tr.hours) * len(tr.minutes) * len(tr.seconds)
+}
+
+func (tr timeRange) at(idx int) (h, m, s int) {
+	ms := len(tr.minutes) * len(tr.seconds)
+	hi := idx / ms
+	rem := idx % ms
+	mi := rem / len(tr.seconds)
+	si := rem % len(tr.seconds)
+	return tr.hours[hi], tr.minutes[mi], tr.seconds[si]
+}
 
 // RRule represents a validated, immutable RFC 5545 recurrence rule.
 // An *RRule is safe for concurrent use by multiple goroutines.
@@ -38,7 +85,6 @@ type RRule struct {
 	byweekno      []int
 	bymonth       []int
 	bysetpos      []int
-	timeset       [][3]int
 }
 
 // New constructs and validates an immutable [*RRule] from structured [RuleParts].
@@ -56,6 +102,42 @@ func New(parts RuleParts, opts ...Option) (*RRule, error) {
 }
 
 func newRRule(in RuleParts, cfg config) (*RRule, error) {
+	// Validate caller-supplied slice lengths BEFORE cloning to prevent
+	// oversized allocations on untrusted structured input.
+	checkLen := func(name string, n int) error {
+		if n > cfg.limits.MaxPartValues {
+			return fmt.Errorf("%w: %s has %d values, max %d", ErrLimitExceeded, name, n, cfg.limits.MaxPartValues)
+		}
+		return nil
+	}
+	if err := checkLen("BYDAY", len(in.ByDay)); err != nil {
+		return nil, err
+	}
+	if err := checkLen("BYMONTHDAY", len(in.ByMonthDay)); err != nil {
+		return nil, err
+	}
+	if err := checkLen("BYYEARDAY", len(in.ByYearDay)); err != nil {
+		return nil, err
+	}
+	if err := checkLen("BYWEEKNO", len(in.ByWeekNo)); err != nil {
+		return nil, err
+	}
+	if err := checkLen("BYMONTH", len(in.ByMonth)); err != nil {
+		return nil, err
+	}
+	if err := checkLen("BYSETPOS", len(in.BySetPos)); err != nil {
+		return nil, err
+	}
+	if err := checkLen("BYHOUR", len(in.ByHour)); err != nil {
+		return nil, err
+	}
+	if err := checkLen("BYMINUTE", len(in.ByMinute)); err != nil {
+		return nil, err
+	}
+	if err := checkLen("BYSECOND", len(in.BySecond)); err != nil {
+		return nil, err
+	}
+
 	orig := in.Clone()
 	if orig.Interval == 0 {
 		orig.Interval = 1
@@ -139,41 +221,6 @@ func newRRule(in RuleParts, cfg config) (*RRule, error) {
 		}
 	}
 
-	// Validate part sizes against MaxPartValues.
-	checkLen := func(name string, n int) error {
-		if n > cfg.limits.MaxPartValues {
-			return fmt.Errorf("%w: %s has %d values, max %d", ErrLimitExceeded, name, n, cfg.limits.MaxPartValues)
-		}
-		return nil
-	}
-	if err := checkLen("BYDAY", len(effByDay)); err != nil {
-		return nil, err
-	}
-	if err := checkLen("BYMONTHDAY", len(effByMonthDay)); err != nil {
-		return nil, err
-	}
-	if err := checkLen("BYYEARDAY", len(orig.ByYearDay)); err != nil {
-		return nil, err
-	}
-	if err := checkLen("BYWEEKNO", len(orig.ByWeekNo)); err != nil {
-		return nil, err
-	}
-	if err := checkLen("BYMONTH", len(effByMonth)); err != nil {
-		return nil, err
-	}
-	if err := checkLen("BYSETPOS", len(orig.BySetPos)); err != nil {
-		return nil, err
-	}
-	if err := checkLen("BYHOUR", len(orig.ByHour)); err != nil {
-		return nil, err
-	}
-	if err := checkLen("BYMINUTE", len(orig.ByMinute)); err != nil {
-		return nil, err
-	}
-	if err := checkLen("BYSECOND", len(orig.BySecond)); err != nil {
-		return nil, err
-	}
-
 	// BYDAY
 	if len(effByDay) > 0 {
 		for _, nw := range effByDay {
@@ -186,6 +233,8 @@ func newRRule(in RuleParts, cfg config) (*RRule, error) {
 				r.byweekday = append(r.byweekday, nw.Weekday)
 			}
 		}
+		r.byweekday = dedupPreserveOrder(r.byweekday)
+		r.byweekdayNth = dedupPreserveOrder(r.byweekdayNth)
 		if len(r.byweekdayNth) > 0 {
 			if r.freq != Monthly && r.freq != Yearly {
 				return nil, fmt.Errorf("%w: numeric BYDAY is only valid with MONTHLY or YEARLY frequency", ErrInvalidRule)
@@ -211,6 +260,8 @@ func newRRule(in RuleParts, cfg config) (*RRule, error) {
 				r.bymonthday = append(r.bymonthday, d)
 			}
 		}
+		r.bymonthday = dedupPreserveOrder(r.bymonthday)
+		r.bymonthdayNeg = dedupPreserveOrder(r.bymonthdayNeg)
 	}
 
 	// BYYEARDAY
@@ -224,6 +275,7 @@ func newRRule(in RuleParts, cfg config) (*RRule, error) {
 			}
 			r.byyearday = append(r.byyearday, yd)
 		}
+		r.byyearday = dedupPreserveOrder(r.byyearday)
 	}
 
 	// BYWEEKNO
@@ -237,6 +289,7 @@ func newRRule(in RuleParts, cfg config) (*RRule, error) {
 			}
 			r.byweekno = append(r.byweekno, wn)
 		}
+		r.byweekno = dedupPreserveOrder(r.byweekno)
 	}
 
 	// BYMONTH
@@ -247,6 +300,7 @@ func newRRule(in RuleParts, cfg config) (*RRule, error) {
 			}
 			r.bymonth = append(r.bymonth, m)
 		}
+		r.bymonth = dedupPreserveOrder(r.bymonth)
 	}
 
 	// BYSETPOS
@@ -269,6 +323,7 @@ func newRRule(in RuleParts, cfg config) (*RRule, error) {
 			}
 			r.bysetpos = append(r.bysetpos, pos)
 		}
+		r.bysetpos = dedupPreserveOrder(r.bysetpos)
 	}
 
 	// BYHOUR
@@ -313,23 +368,23 @@ func newRRule(in RuleParts, cfg config) (*RRule, error) {
 		r.bysecond = []int{r.dtstart.Second()}
 	}
 
-	// Precompute timeset for DAILY and coarser frequencies.
-	if r.freq < Hourly {
-		totalTimes := len(r.byhour) * len(r.byminute) * len(r.bysecond)
-		if totalTimes > cfg.limits.MaxOccurrences {
-			return nil, fmt.Errorf("%w: daily timeset size %d exceeds max %d", ErrLimitExceeded, totalTimes, cfg.limits.MaxOccurrences)
-		}
-		r.timeset = make([][3]int, 0, totalTimes)
-		for _, h := range r.byhour {
-			for _, m := range r.byminute {
-				for _, s := range r.bysecond {
-					r.timeset = append(r.timeset, [3]int{h, m, s})
-				}
-			}
-		}
-	}
-
 	return r, nil
+}
+
+func dedupPreserveOrder[T comparable](in []T) []T {
+	if len(in) <= 1 {
+		return in
+	}
+	seen := make(map[T]struct{}, len(in))
+	out := in[:0]
+	for _, v := range in {
+		if _, ok := seen[v]; ok {
+			continue
+		}
+		seen[v] = struct{}{}
+		out = append(out, v)
+	}
+	return out
 }
 
 // Rule returns a defensive copy of the original [RuleParts] supplied when
@@ -555,10 +610,20 @@ func (r *RRule) Count() (int, error) {
 }
 
 // OccursAt reports whether date is an occurrence of r. Sub-second precision is
-// truncated and date is converted to DTSTART's timezone before checking.
+// truncated without altering the instant, and date is compared in DTSTART's
+// timezone.
 //
 // PHP equivalent: RRule::occursAt($date).
 func (r *RRule) OccursAt(date time.Time) (bool, error) {
+	budget := &stepBudget{limit: r.limits.MaxIterations}
+	return r.occursAtWithBudget(date, budget)
+}
+
+func (r *RRule) occursAtWithBudget(date time.Time, budget *stepBudget) (bool, error) {
+	if err := budget.charge(1); err != nil {
+		return false, err
+	}
+
 	d := NormalizeTime(date).In(r.dtstart.Location())
 
 	if d.Before(r.dtstart) {
@@ -567,108 +632,21 @@ func (r *RRule) OccursAt(date time.Time) (bool, error) {
 	if r.until != nil && d.After(*r.until) {
 		return false, nil
 	}
+	if d.Year() < r.limits.MinYear || d.Year() > r.limits.MaxYear {
+		return false, fmt.Errorf("%w: date year %d outside [%d, %d]", ErrLimitExceeded, d.Year(), r.limits.MinYear, r.limits.MaxYear)
+	}
 
-	if len(r.byhour) > 0 && !slices.Contains(r.byhour, d.Hour()) {
-		return false, nil
-	}
-	if len(r.byminute) > 0 && !slices.Contains(r.byminute, d.Minute()) {
-		return false, nil
-	}
-	if len(r.bysecond) > 0 && !slices.Contains(r.bysecond, d.Second()) {
+	if !r.matchesAnalytical(d) {
 		return false, nil
 	}
 
-	year := d.Year()
-	month := int(d.Month())
-	day := d.Day()
-	yearday := d.YearDay() - 1 // 0-based
-	weekday := WeekdayFromTime(d.Weekday())
-
-	if len(r.bymonth) > 0 && !slices.Contains(r.bymonth, month) {
-		return false, nil
-	}
-
-	masks := buildYearMasks(year)
-	monthLen := masks.lastDayOfMonth[month] - masks.lastDayOfMonth[month-1]
-
-	if len(r.bymonthday) > 0 || len(r.bymonthdayNeg) > 0 {
-		negDay := -(monthLen - day + 1)
-		if !slices.Contains(r.bymonthday, day) && !slices.Contains(r.bymonthdayNeg, negDay) {
-			return false, nil
-		}
-	}
-
-	if len(r.byyearday) > 0 {
-		negYD := -(masks.yearLen - yearday)
-		if !slices.Contains(r.byyearday, yearday+1) && !slices.Contains(r.byyearday, negYD) {
-			return false, nil
-		}
-	}
-
-	if len(r.byweekday) > 0 || len(r.byweekdayNth) > 0 {
-		nthMask := r.buildNthWeekdayMask(month, &masks)
-		if !slices.Contains(r.byweekday, weekday) && !nthMask[yearday] {
-			return false, nil
-		}
-	}
-
-	if len(r.byweekno) > 0 {
-		weekMask := r.buildWeeknoMask(year, &masks)
-		if !weekMask[yearday] {
-			return false, nil
-		}
-	}
-
-	// Frequency and interval check.
-	startYear := r.dtstart.Year()
-	startMonth := int(r.dtstart.Month())
-
-	switch r.freq {
-	case Yearly:
-		if (year-startYear)%r.interval != 0 {
-			return false, nil
-		}
-	case Monthly:
-		diff := (12 - startMonth) + 12*(year-startYear-1) + month
-		if diff%r.interval != 0 {
-			return false, nil
-		}
-	case Weekly:
-		days := calendarDaysBetween(r.dtstart, d)
-		startWD := int(WeekdayFromTime(r.dtstart.Weekday()))
-		weeks := (days + int64(pymod(startWD-int(r.wkst), 7))) / 7
-		if weeks%int64(r.interval) != 0 {
-			return false, nil
-		}
-	case Daily:
-		days := calendarDaysBetween(r.dtstart, d)
-		if days%int64(r.interval) != 0 {
-			return false, nil
-		}
-	case Hourly:
-		hours := wallClockHoursBetween(r.dtstart, d)
-		if hours%int64(r.interval) != 0 {
-			return false, nil
-		}
-	case Minutely:
-		mins := wallClockMinutesBetween(r.dtstart, d)
-		if mins%int64(r.interval) != 0 {
-			return false, nil
-		}
-	case Secondly:
-		secs := wallClockSecondsBetween(r.dtstart, d)
-		if secs%int64(r.interval) != 0 {
-			return false, nil
-		}
-	}
-
-	// If neither COUNT nor BYSETPOS is set, the analytical checks above are exact.
+	// If neither COUNT nor BYSETPOS is set, the analytical check above is exact.
 	if r.count == 0 && len(r.bysetpos) == 0 {
 		return true, nil
 	}
 
-	// Fallback: iterate up to d.
-	for occ, err := range r.All() {
+	// Fallback: iterate up to d under the shared step budget.
+	for occ, err := range r.allWithBudget(budget) {
 		if err != nil {
 			return false, err
 		}
@@ -682,74 +660,199 @@ func (r *RRule) OccursAt(date time.Time) (bool, error) {
 	return false, nil
 }
 
-// calendarDaysBetween computes the number of calendar days between two times
-// in the same timezone by comparing their local dates in UTC.
-func calendarDaysBetween(a, b time.Time) int64 {
+func (r *RRule) matchesAnalytical(d time.Time) bool {
+	loc := r.dtstart.Location()
+	checkCand := func(y, m, day, hh, mm, ss int) bool {
+		if y < 1 || y > 9999 {
+			return false
+		}
+		t, _ := localWallTime(y, time.Month(m), day, hh, mm, ss, loc)
+		if !t.Equal(d) {
+			return false
+		}
+		return r.matchesWallClock(y, m, day, hh, mm, ss)
+	}
+
+	// 1. Direct wall-clock match (also verifies DST fall-back offset agreement).
+	if checkCand(d.Year(), int(d.Month()), d.Day(), d.Hour(), d.Minute(), d.Second()) {
+		return true
+	}
+
+	// 2. Spring-forward DST gap candidate: nominal wall time shifted forward.
+	var gapSec int
+	if loc != time.UTC {
+		_, offBefore := d.Add(-3 * time.Hour).Zone()
+		_, offNow := d.Zone()
+		if offNow > offBefore {
+			gapSec = offNow - offBefore
+			pre := time.Date(d.Year(), d.Month(), d.Day(), d.Hour(), d.Minute(), d.Second(), 0, time.UTC).Add(-time.Duration(gapSec) * time.Second)
+			if checkCand(pre.Year(), int(pre.Month()), pre.Day(), pre.Hour(), pre.Minute(), pre.Second()) {
+				return true
+			}
+		}
+	}
+
+	// 3. Leap second BYSECOND=60 candidate (normalizes to next minute :00).
+	if d.Second() == 0 && slices.Contains(r.bysecond, 60) {
+		prev := time.Date(d.Year(), d.Month(), d.Day(), d.Hour(), d.Minute(), 0, 0, time.UTC).Add(-time.Minute)
+		if checkCand(prev.Year(), int(prev.Month()), prev.Day(), prev.Hour(), prev.Minute(), 60) {
+			return true
+		}
+		if gapSec > 0 {
+			preLeap := prev.Add(-time.Duration(gapSec) * time.Second)
+			if checkCand(preLeap.Year(), int(preLeap.Month()), preLeap.Day(), preLeap.Hour(), preLeap.Minute(), 60) {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+func (r *RRule) matchesWallClock(year, month, day, hour, minute, second int) bool {
+	if r.freq == Secondly && second == 60 {
+		return false
+	}
+	if len(r.byhour) > 0 && !slices.Contains(r.byhour, hour) {
+		return false
+	}
+	if len(r.byminute) > 0 && !slices.Contains(r.byminute, minute) {
+		return false
+	}
+	if len(r.bysecond) > 0 && !slices.Contains(r.bysecond, second) {
+		return false
+	}
+	if len(r.bymonth) > 0 && !slices.Contains(r.bymonth, month) {
+		return false
+	}
+
+	masks := buildYearMasks(year)
+	yearday := time.Date(year, time.Month(month), day, 0, 0, 0, 0, time.UTC).YearDay() - 1
+	weekday := masks.yeardayToWeekday[yearday]
+	monthLen := masks.lastDayOfMonth[month] - masks.lastDayOfMonth[month-1]
+
+	if len(r.bymonthday) > 0 || len(r.bymonthdayNeg) > 0 {
+		negDay := -(monthLen - day + 1)
+		if !slices.Contains(r.bymonthday, day) && !slices.Contains(r.bymonthdayNeg, negDay) {
+			return false
+		}
+	}
+
+	if len(r.byyearday) > 0 {
+		negYD := -(masks.yearLen - yearday)
+		if !slices.Contains(r.byyearday, yearday+1) && !slices.Contains(r.byyearday, negYD) {
+			return false
+		}
+	}
+
+	if len(r.byweekday) > 0 || len(r.byweekdayNth) > 0 {
+		nthMask := r.buildNthWeekdayMask(month, &masks)
+		if !slices.Contains(r.byweekday, weekday) && !nthMask[yearday] {
+			return false
+		}
+	}
+
+	if len(r.byweekno) > 0 {
+		weekMask := r.buildWeeknoMask(year, &masks)
+		if !weekMask[yearday] {
+			return false
+		}
+	}
+
+	// Frequency and interval check against DTSTART's initial period.
+	startYear := r.dtstart.Year()
+	startMonth := int(r.dtstart.Month())
+
+	switch r.freq {
+	case Yearly:
+		diff := year - startYear
+		if diff < 0 || diff%r.interval != 0 {
+			return false
+		}
+	case Monthly:
+		diff := (12 - startMonth) + 12*(year-startYear-1) + month
+		if diff < 0 || diff%r.interval != 0 {
+			return false
+		}
+	case Weekly:
+		days := signedCalendarDaysBetween(r.dtstart, year, month, day)
+		startWD := int(WeekdayFromTime(r.dtstart.Weekday()))
+		shiftedDays := days + int64(pymod(startWD-int(r.wkst), 7))
+		if shiftedDays < 0 {
+			return false
+		}
+		weeks := shiftedDays / 7
+		if weeks%int64(r.interval) != 0 {
+			return false
+		}
+	case Daily:
+		days := signedCalendarDaysBetween(r.dtstart, year, month, day)
+		if days < 0 || days%int64(r.interval) != 0 {
+			return false
+		}
+	case Hourly:
+		hours := signedWallClockHoursBetween(r.dtstart, year, month, day, hour)
+		if hours < 0 || hours%int64(r.interval) != 0 {
+			return false
+		}
+	case Minutely:
+		mins := signedWallClockMinutesBetween(r.dtstart, year, month, day, hour, minute)
+		if mins < 0 || mins%int64(r.interval) != 0 {
+			return false
+		}
+	case Secondly:
+		secs := signedWallClockSecondsBetween(r.dtstart, year, month, day, hour, minute, second)
+		if secs < 0 || secs%int64(r.interval) != 0 {
+			return false
+		}
+	}
+
+	return true
+}
+
+func signedCalendarDaysBetween(a time.Time, year, month, day int) int64 {
 	aDay := time.Date(a.Year(), a.Month(), a.Day(), 0, 0, 0, 0, time.UTC)
-	bDay := time.Date(b.Year(), b.Month(), b.Day(), 0, 0, 0, 0, time.UTC)
-	diff := bDay.Unix() - aDay.Unix()
-	if diff < 0 {
-		diff = -diff
-	}
-	return diff / 86400
+	bDay := time.Date(year, time.Month(month), day, 0, 0, 0, 0, time.UTC)
+	return (bDay.Unix() - aDay.Unix()) / 86400
 }
 
-func wallClockHoursBetween(a, b time.Time) int64 {
+func signedWallClockHoursBetween(a time.Time, year, month, day, hour int) int64 {
 	aUTC := time.Date(a.Year(), a.Month(), a.Day(), a.Hour(), 0, 0, 0, time.UTC)
-	bUTC := time.Date(b.Year(), b.Month(), b.Day(), b.Hour(), 0, 0, 0, time.UTC)
-	diff := bUTC.Unix() - aUTC.Unix()
-	if diff < 0 {
-		diff = -diff
-	}
-	return diff / 3600
+	bUTC := time.Date(year, time.Month(month), day, hour, 0, 0, 0, time.UTC)
+	return (bUTC.Unix() - aUTC.Unix()) / 3600
 }
 
-func wallClockMinutesBetween(a, b time.Time) int64 {
+func signedWallClockMinutesBetween(a time.Time, year, month, day, hour, minute int) int64 {
 	aUTC := time.Date(a.Year(), a.Month(), a.Day(), a.Hour(), a.Minute(), 0, 0, time.UTC)
-	bUTC := time.Date(b.Year(), b.Month(), b.Day(), b.Hour(), b.Minute(), 0, 0, time.UTC)
-	diff := bUTC.Unix() - aUTC.Unix()
-	if diff < 0 {
-		diff = -diff
-	}
-	return diff / 60
+	bUTC := time.Date(year, time.Month(month), day, hour, minute, 0, 0, time.UTC)
+	return (bUTC.Unix() - aUTC.Unix()) / 60
 }
 
-func wallClockSecondsBetween(a, b time.Time) int64 {
+func signedWallClockSecondsBetween(a time.Time, year, month, day, hour, minute, second int) int64 {
 	aUTC := time.Date(a.Year(), a.Month(), a.Day(), a.Hour(), a.Minute(), a.Second(), 0, time.UTC)
-	bUTC := time.Date(b.Year(), b.Month(), b.Day(), b.Hour(), b.Minute(), b.Second(), 0, time.UTC)
-	diff := bUTC.Unix() - aUTC.Unix()
-	if diff < 0 {
-		diff = -diff
-	}
-	return diff
+	bUTC := time.Date(year, time.Month(month), day, hour, minute, second, 0, time.UTC)
+	return bUTC.Unix() - aUTC.Unix()
 }
 
 // localDateTime builds a wall-clock time in loc for (year, yearday, hour,
-// minute, second). When the requested wall-clock falls inside a spring-forward
-// DST gap, Go's time.Date shifts backward into the pre-transition offset; this
-// helper advances forward across the gap to match PHP's DateTime::setTime and
-// RFC 5545 / rlanvin/php-rrule.
-func localDateTime(year, yearday, hour, minute, second int, loc *time.Location) time.Time {
-	t := time.Date(year, time.January, 1+yearday, hour, minute, second, 0, loc)
-	if loc == time.UTC {
-		return t
-	}
-	wantWall := time.Date(year, time.January, 1+yearday, hour, minute, second, 0, time.UTC)
-	gotWall := time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), 0, time.UTC)
-	if !gotWall.Equal(wantWall) {
-		if gap := wantWall.Sub(gotWall); gap > 0 {
-			return t.Add(gap)
-		}
-	}
-	return t
+// minute, second), returning the forward shift duration if shifted by a DST gap
+// or leap second.
+func localDateTime(year, yearday, hour, minute, second int, loc *time.Location) (time.Time, time.Duration) {
+	return localWallTime(year, time.January, 1+yearday, hour, minute, second, loc)
 }
 
-// All returns a lazy Go iterator yielding each occurrence in chronological
-// order. If an iteration step budget or year bound in [Limits] is exceeded, the
-// iterator yields a zero [time.Time] and [ErrLimitExceeded] and stops.
+// All returns a lazy Go iterator yielding each occurrence in strictly
+// chronological, deduplicated order. If an iteration step budget or year bound
+// in [Limits] is exceeded, the iterator yields a zero [time.Time] and
+// [ErrLimitExceeded] and stops.
 //
 // PHP equivalent: RRule::getIterator() / foreach ($rrule as $occurrence).
 func (r *RRule) All() iter.Seq2[time.Time, error] {
+	budget := &stepBudget{limit: r.limits.MaxIterations}
+	return r.allWithBudget(budget)
+}
+
+func (r *RRule) allWithBudget(budget *stepBudget) iter.Seq2[time.Time, error] {
 	return func(yield func(time.Time, error) bool) {
 		loc := r.dtstart.Location()
 		dtstart := r.dtstart
@@ -766,21 +869,85 @@ func (r *RRule) All() iter.Seq2[time.Time, error] {
 			hour, minute, second = dtstart.Hour(), dtstart.Minute(), dtstart.Second()
 		}
 
-		var timeset [][3]int
+		var tr timeRange
 		if r.freq < Hourly {
-			timeset = r.timeset
+			tr = timeRange{hours: r.byhour, minutes: r.byminute, seconds: r.bysecond}
 		} else {
 			skipFirst := (r.freq >= Hourly && len(r.byhour) > 0 && !slices.Contains(r.byhour, hour)) ||
 				(r.freq >= Minutely && len(r.byminute) > 0 && !slices.Contains(r.byminute, minute)) ||
 				(r.freq >= Secondly && len(r.bysecond) > 0 && !slices.Contains(r.bysecond, second))
 			if !skipFirst {
-				timeset = r.getTimeSet(hour, minute, second)
+				tr = r.getTimeRange(hour, minute, second)
 			}
 		}
 
 		maxEmptyCycles := maxCyclesForFreq(r.freq)
 		total := 0
-		steps := 0
+		hasLast := false
+		var lastEmitted time.Time
+		var pending []time.Time
+		var flushWatermark time.Time
+
+		emitFinal := func(occ time.Time) bool {
+			if occ.Before(dtstart) {
+				return false
+			}
+			if r.until != nil && occ.After(*r.until) {
+				return true
+			}
+			if occ.Year() < r.limits.MinYear || occ.Year() > r.limits.MaxYear {
+				yield(time.Time{}, fmt.Errorf("%w: occurrence year %d outside [%d, %d]", ErrLimitExceeded, occ.Year(), r.limits.MinYear, r.limits.MaxYear))
+				return true
+			}
+			if hasLast && !occ.After(lastEmitted) {
+				return false
+			}
+			if r.count > 0 && total >= r.count {
+				return true
+			}
+			total++
+			hasLast = true
+			lastEmitted = occ
+			if !yield(occ, nil) {
+				return true
+			}
+			return r.count > 0 && total >= r.count
+		}
+
+		drainPending := func() bool {
+			for len(pending) > 0 {
+				occ := pending[0]
+				pending = pending[1:]
+				if emitFinal(occ) {
+					return true
+				}
+			}
+			return false
+		}
+
+		drainPendingBefore := func(cutoff time.Time) bool {
+			for len(pending) > 0 && pending[0].Before(cutoff) {
+				occ := pending[0]
+				pending = pending[1:]
+				if emitFinal(occ) {
+					return true
+				}
+			}
+			return false
+		}
+
+		insertPending := func(occ time.Time) bool {
+			idx, found := slices.BinarySearchFunc(pending, occ, time.Time.Compare)
+			if found {
+				return false
+			}
+			if len(pending) >= r.limits.MaxOccurrences {
+				yield(time.Time{}, fmt.Errorf("%w: reorder buffer exceeded max occurrences (%d)", ErrLimitExceeded, r.limits.MaxOccurrences))
+				return true
+			}
+			pending = slices.Insert(pending, idx, occ)
+			return false
+		}
 
 		var masks yearMasks
 		var weekMask map[int]bool
@@ -789,9 +956,8 @@ func (r *RRule) All() iter.Seq2[time.Time, error] {
 		masksMonth := -1
 
 		for emptyCycles := 0; emptyCycles < maxEmptyCycles; emptyCycles++ {
-			steps++
-			if steps > r.limits.MaxIterations {
-				yield(time.Time{}, fmt.Errorf("%w: exceeded max iterations (%d)", ErrLimitExceeded, r.limits.MaxIterations))
+			if err := budget.charge(1); err != nil {
+				yield(time.Time{}, err)
 				return
 			}
 			minLoopYear := r.limits.MinYear
@@ -799,6 +965,9 @@ func (r *RRule) All() iter.Seq2[time.Time, error] {
 				minLoopYear--
 			}
 			if year < minLoopYear || year > r.limits.MaxYear {
+				if drainPending() {
+					return
+				}
 				if r.until != nil && year > r.until.Year() {
 					return
 				}
@@ -858,9 +1027,9 @@ func (r *RRule) All() iter.Seq2[time.Time, error] {
 			dayset = filtered
 
 			// Step 2: generate dates and yield.
-			if len(r.bysetpos) > 0 && len(timeset) > 0 {
-				n := len(timeset)
-				totalSet := n * len(dayset)
+			nTimes := tr.len()
+			if len(r.bysetpos) > 0 && nTimes > 0 {
+				totalSet := nTimes * len(dayset)
 				type posKey struct {
 					yd int
 					h  int
@@ -871,6 +1040,10 @@ func (r *RRule) All() iter.Seq2[time.Time, error] {
 				candidates := make([]time.Time, 0, len(r.bysetpos))
 
 				for _, rawPos := range r.bysetpos {
+					if err := budget.charge(1); err != nil {
+						yield(time.Time{}, err)
+						return
+					}
 					var pos int
 					if rawPos < 0 {
 						pos = totalSet + rawPos
@@ -880,52 +1053,90 @@ func (r *RRule) All() iter.Seq2[time.Time, error] {
 					if pos < 0 || pos >= totalSet {
 						continue
 					}
-					div := pos / n
-					mod := pos % n
+					div := pos / nTimes
+					mod := pos % nTimes
 					yd := dayset[div]
-					tm := timeset[mod]
-					key := posKey{yd: yd, h: tm[0], m: tm[1], s: tm[2]}
+					h, m, s := tr.at(mod)
+					key := posKey{yd: yd, h: h, m: m, s: s}
 					if _, dup := seen[key]; dup {
 						continue
 					}
 					seen[key] = struct{}{}
-					occ := localDateTime(year, yd, tm[0], tm[1], tm[2], loc)
+					occ, _ := localDateTime(year, yd, h, m, s, loc)
 					candidates = append(candidates, occ)
 				}
-				slices.SortFunc(candidates, func(a, b time.Time) int {
-					return a.Compare(b)
-				})
+				slices.SortFunc(candidates, time.Time.Compare)
 
 				for _, occ := range candidates {
 					if r.until != nil && occ.After(*r.until) {
+						if drainPending() {
+							return
+						}
 						return
 					}
 					if !occ.Before(dtstart) {
-						if r.count > 0 && total >= r.count {
-							return
-						}
-						total++
 						emptyCycles = 0
-						if !yield(occ, nil) {
-							return
-						}
+					}
+					if emitFinal(occ) {
+						return
 					}
 				}
-			} else {
+			} else if nTimes > 0 {
 				for _, yd := range dayset {
-					for _, tm := range timeset {
-						occ := localDateTime(year, yd, tm[0], tm[1], tm[2], loc)
-						if r.until != nil && occ.After(*r.until) {
-							return
-						}
-						if !occ.Before(dtstart) {
-							if r.count > 0 && total >= r.count {
-								return
-							}
-							total++
-							emptyCycles = 0
-							if !yield(occ, nil) {
-								return
+					for _, h := range tr.hours {
+						for _, m := range tr.minutes {
+							for _, s := range tr.seconds {
+								if err := budget.charge(1); err != nil {
+									yield(time.Time{}, err)
+									return
+								}
+								occ, shift := localDateTime(year, yd, h, m, s, loc)
+								if shift > 0 {
+									// Drain any previously buffered items that lie strictly
+									// before this candidate's unshifted time window.
+									if len(pending) > 0 {
+										window := shift
+										if loc != time.UTC && window < 3*time.Hour {
+											window = 3 * time.Hour
+										}
+										if drainPendingBefore(occ.Add(-window)) {
+											return
+										}
+									}
+									if insertPending(occ) {
+										return
+									}
+									if occ.After(flushWatermark) {
+										flushWatermark = occ
+									}
+									if !occ.Before(dtstart) && (r.until == nil || !occ.After(*r.until)) {
+										emptyCycles = 0
+									}
+									continue
+								}
+								if len(pending) > 0 {
+									if !occ.After(flushWatermark) {
+										if insertPending(occ) {
+											return
+										}
+										if !occ.Before(dtstart) && (r.until == nil || !occ.After(*r.until)) {
+											emptyCycles = 0
+										}
+										continue
+									}
+									if drainPending() {
+										return
+									}
+								}
+								if r.until != nil && occ.After(*r.until) {
+									return
+								}
+								if !occ.Before(dtstart) {
+									emptyCycles = 0
+								}
+								if emitFinal(occ) {
+									return
+								}
 							}
 						}
 					}
@@ -964,9 +1175,8 @@ func (r *RRule) All() iter.Seq2[time.Time, error] {
 				}
 				found := false
 				for j := 0; j < maxCyclesHourly; j++ {
-					steps++
-					if steps > r.limits.MaxIterations {
-						yield(time.Time{}, fmt.Errorf("%w: exceeded max iterations (%d)", ErrLimitExceeded, r.limits.MaxIterations))
+					if err := budget.charge(1); err != nil {
+						yield(time.Time{}, err)
 						return
 					}
 					hour += r.interval
@@ -980,18 +1190,18 @@ func (r *RRule) All() iter.Seq2[time.Time, error] {
 					}
 				}
 				if !found {
+					drainPending()
 					return
 				}
-				timeset = r.getTimeSet(hour, minute, second)
+				tr = r.getTimeRange(hour, minute, second)
 			case Minutely:
 				if len(dayset) == 0 {
 					minute += ((1439 - (hour*60 + minute)) / r.interval) * r.interval
 				}
 				found := false
 				for j := 0; j < maxCyclesMinutely; j++ {
-					steps++
-					if steps > r.limits.MaxIterations {
-						yield(time.Time{}, fmt.Errorf("%w: exceeded max iterations (%d)", ErrLimitExceeded, r.limits.MaxIterations))
+					if err := budget.charge(1); err != nil {
+						yield(time.Time{}, err)
 						return
 					}
 					minute += r.interval
@@ -1010,18 +1220,18 @@ func (r *RRule) All() iter.Seq2[time.Time, error] {
 					}
 				}
 				if !found {
+					drainPending()
 					return
 				}
-				timeset = r.getTimeSet(hour, minute, second)
+				tr = r.getTimeRange(hour, minute, second)
 			case Secondly:
 				if len(dayset) == 0 {
 					second += ((86399 - (hour*3600 + minute*60 + second)) / r.interval) * r.interval
 				}
 				found := false
 				for j := 0; j < maxCyclesSecondly; j++ {
-					steps++
-					if steps > r.limits.MaxIterations {
-						yield(time.Time{}, fmt.Errorf("%w: exceeded max iterations (%d)", ErrLimitExceeded, r.limits.MaxIterations))
+					if err := budget.charge(1); err != nil {
+						yield(time.Time{}, err)
 						return
 					}
 					second += r.interval
@@ -1045,9 +1255,10 @@ func (r *RRule) All() iter.Seq2[time.Time, error] {
 					}
 				}
 				if !found {
+					drainPending()
 					return
 				}
-				timeset = r.getTimeSet(hour, minute, second)
+				tr = r.getTimeRange(hour, minute, second)
 			}
 
 			if daysIncrement > 0 {
@@ -1055,29 +1266,21 @@ func (r *RRule) All() iter.Seq2[time.Time, error] {
 				year, month, day = next.Year(), int(next.Month()), next.Day()
 			}
 		}
+
+		drainPending()
 	}
 }
 
-func (r *RRule) getTimeSet(hour, minute, second int) [][3]int {
+func (r *RRule) getTimeRange(hour, minute, second int) timeRange {
 	switch r.freq {
 	case Hourly:
-		out := make([][3]int, 0, len(r.byminute)*len(r.bysecond))
-		for _, m := range r.byminute {
-			for _, s := range r.bysecond {
-				out = append(out, [3]int{hour, m, s})
-			}
-		}
-		return out
+		return timeRange{hours: []int{hour}, minutes: r.byminute, seconds: r.bysecond}
 	case Minutely:
-		out := make([][3]int, 0, len(r.bysecond))
-		for _, s := range r.bysecond {
-			out = append(out, [3]int{hour, minute, s})
-		}
-		return out
+		return timeRange{hours: []int{hour}, minutes: []int{minute}, seconds: r.bysecond}
 	case Secondly:
-		return [][3]int{{hour, minute, second}}
+		return timeRange{hours: []int{hour}, minutes: []int{minute}, seconds: []int{second}}
 	default:
-		return nil
+		return timeRange{}
 	}
 }
 

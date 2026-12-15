@@ -2,7 +2,6 @@ package laravelrrule
 
 import (
 	"fmt"
-	"maps"
 	"time"
 
 	"github.com/bowerbird-si/laravel-go-rrule"
@@ -52,10 +51,15 @@ func DefaultConfig() Config {
 	}
 }
 
-// Clone returns a copy of c with a freshly cloned [Config.CustomLocales] map.
+// Clone returns a deep copy of c, including all nested translation maps inside
+// [Config.CustomLocales].
 func (c Config) Clone() Config {
 	if c.CustomLocales != nil {
-		c.CustomLocales = maps.Clone(c.CustomLocales)
+		cloned := make(map[string]rrule.LocaleTable, len(c.CustomLocales))
+		for k, tbl := range c.CustomLocales {
+			cloned[k] = tbl.Clone()
+		}
+		c.CustomLocales = cloned
 	}
 	return c
 }
@@ -84,20 +88,33 @@ func (c Config) build() (*time.Location, rrule.Limits, error) {
 		loc = parsed
 	}
 
-	// Validate configured locale and fallback locale against a probe rule.
-	probe, err := rrule.New(rrule.RuleParts{Freq: rrule.Daily, Count: 1}, rrule.WithLimits(limits))
+	// Validate configured locale and fallback locale against a probe rule
+	// anchored within [limits.MinYear, limits.MaxYear] so startup does not
+	// depend on the current system year.
+	probeStart := time.Date(limits.MinYear, time.January, 1, 0, 0, 0, 0, loc)
+	probe, err := rrule.New(rrule.RuleParts{Freq: rrule.Daily, Count: 1, DTStart: &probeStart}, rrule.WithLimits(limits))
 	if err != nil {
 		return nil, rrule.Limits{}, err
 	}
-	hOpts := []rrule.HumanOption{
+	customOpts := make([]rrule.HumanOption, 0, len(c.CustomLocales))
+	for k, tbl := range c.CustomLocales {
+		customOpts = append(customOpts, rrule.WithCustomLocale(k, tbl))
+	}
+	hOpts := append([]rrule.HumanOption{
 		rrule.WithLocale(c.Locale),
 		rrule.WithFallbackLocale(c.FallbackLocale),
-	}
-	for k, tbl := range c.CustomLocales {
-		hOpts = append(hOpts, rrule.WithCustomLocale(k, tbl))
-	}
+	}, customOpts...)
 	if _, err := probe.HumanReadable(hOpts...); err != nil {
 		return nil, rrule.Limits{}, fmt.Errorf("invalid locale configuration: %w", err)
+	}
+	if c.FallbackLocale != "" {
+		fbOpts := append([]rrule.HumanOption{
+			rrule.WithLocale(c.FallbackLocale),
+			rrule.WithoutFallback(),
+		}, customOpts...)
+		if _, err := probe.HumanReadable(fbOpts...); err != nil {
+			return nil, rrule.Limits{}, fmt.Errorf("invalid fallback locale configuration: %w", err)
+		}
 	}
 
 	return loc, limits, nil

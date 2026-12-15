@@ -1,0 +1,8 @@
+go test fuzz v1
+string("2")
+int64(103)
+int64(103)
+int64(1767225574)
+string("\x7f\x7f")
+string("\xa46660")
+string("0")

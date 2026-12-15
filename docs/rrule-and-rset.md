@@ -65,8 +65,8 @@ set, err := rrule.ParseSet(
 )
 ```
 
-Mutate an existing set with `AddRRule`, `AddRRuleString`, `AddExRule`, `AddExRuleString`, `AddDate`, `RemoveDate`, `ClearDates`, `AddExDate`, `RemoveExDate`, and `ClearExDates`. `*RSet` synchronizes internal access with an `RWMutex` and rejects cyclic nesting or depth above `Limits.MaxNestingDepth`.
+Mutate an existing set with `AddRRule`, `AddRRuleString`, `AddExRule`, `AddExRuleString`, `AddDate`, `RemoveDate`, `ClearDates`, `AddExDate`, `RemoveExDate`, and `ClearExDates`. `*RSet` synchronizes internal access with an `RWMutex`; attaching a nested `*RSet` via `AddRRule` or `AddExRule` captures an immutable point-in-time snapshot so subsequent edits to the child set do not mutate the parent or bypass `Limits.MaxNestingDepth`.
 
 ## Timezones and DST
 
-`DTSTART`, `RDATE`, and `EXDATE` accept IANA timezone names (such as `America/Chicago`) and all 137 Windows timezone names mapped from CLDR (such as `W. Europe Standard Time` -> `Europe/Berlin`). Wall-clock times are preserved across DST transitions; on fall-back overlaps Go's `time.Date` selects the earlier (pre-transition) offset, matching `rlanvin/php-rrule`.
+`DTSTART`, `RDATE`, and `EXDATE` accept IANA timezone names (such as `America/Chicago`) and all 137 Windows timezone names mapped from CLDR (such as `W. Europe Standard Time` -> `Europe/Berlin`). Wall-clock times are preserved across DST transitions: spring-forward gap times advance forward across the gap consistently across parsing, expansion, and `OccursAt`, fall-back overlaps select the earlier (pre-transition) offset, and both `RRule` and `RSet` emit strictly chronological, deduplicated timestamps even when a gap shift collides with an adjacent hour.

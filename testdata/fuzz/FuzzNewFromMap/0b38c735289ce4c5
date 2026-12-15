@@ -1,0 +1,8 @@
+go test fuzz v1
+string("?qL\ra{J\xb9")
+int64(29)
+int64(2)
+int64(-62135596872)
+string("5")
+string("8c")
+string("8")

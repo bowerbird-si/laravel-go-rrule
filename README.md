@@ -73,9 +73,13 @@ Every ability is listed in [`parity.toml`](https://github.com/bowerbird-si/larav
 ## Differences from PHP
 
 - **No `ext-intl` date formatter:** `HumanReadable` defaults to ISO-8601 date formatting (`2006-01-02 15:04:05`, or `15:04:05` with `WithStartTimeOnly(true)`), matching PHP's `use_intl = false` mode. Pass `WithDateFormatter` for locale-specific date formatting.
-- **In-memory custom locales instead of `custom_path`:** Custom translations are passed as typed `LocaleTable` values via `WithCustomLocale` rather than including `.php` files from a filesystem path.
+- **In-memory custom locales instead of `custom_path`:** Custom translations are passed as typed `LocaleTable` values via `WithCustomLocale` rather than loading locale files from a filesystem path.
+- **Fixed `"en"` default locale:** `HumanReadable` defaults to `"en"` when no locale is specified rather than reading the process locale.
+- **Fixed-layout date parser:** `ParseDate` and string dates in `NewFromMap` accept explicit RFC 5545, RFC 3339, ISO-8601, and RFC 1123/822 layouts rather than free-form relative strings such as `"next Monday"`.
 - **Immutable, stateless iteration instead of internal cache:** `*RRule` is immutable and safe for concurrent use without retaining an unbounded occurrence cache; `All()` streams lazily via Go iterators (`iter.Seq2`).
-- **Resource bounds for untrusted inputs (`Limits`):** Input size, line/rule/date counts, nesting depth, materialization counts, and total iteration steps (including inner time loops and `RSet` exclusion scans) are bounded and return `ErrLimitExceeded`.
+- **Strictly chronological, deduplicated DST gap emission:** When a spring-forward gap shift causes nominal times to collide (such as `BYHOUR=2,3;BYMINUTE=0,30` on a spring-forward date), both `RRule` and `RSet` emit sorted, deduplicated timestamps so window queries and exclusions stay consistent.
+- **Immutable snapshots for nested `RSet`s:** `AddRRule` and `AddExRule` capture a point-in-time snapshot of any nested `*RSet` so later mutations to the child do not alter the parent or exceed `Limits.MaxNestingDepth`.
+- **Resource bounds for untrusted inputs (`Limits`):** Input size, line/rule/date counts, nesting depth, materialization counts, and aggregate operation steps (including candidate evaluation, inner time loops, and `RSet` child/exclusion scans) are bounded and return `ErrLimitExceeded`.
 - **Consistent `OccursAt` across `INTERVAL > 1` with `BYHOUR`:** Calendar-day, hour, and minute differences are computed without partial-day borrow so `OccursAt` agrees with `Occurrences` even when an occurrence has an earlier time-of-day than `DTSTART`.
 - **32-bit target (`GOARCH=386`):** The stdlib-only root `rrule` package passes all tests on `GOARCH=386`; `laravelrrule` is excluded from `test-386` because `go.laravel.com@v0.3.0/pagination` overflows 32-bit `int`.
 
@@ -101,7 +105,7 @@ See the [guide](https://github.com/bowerbird-si/laravel-go-rrule/blob/main/docs/
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-40 tests · 215 PHP fixtures · 5 fuzz targets (counted by `kit readme`)
+46 tests · 215 PHP fixtures · 7 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->
@@ -119,7 +123,7 @@ sure, open an issue first.
 
 ## Credits
 
-Based on [rlanvin/php-rrule](https://github.com/rlanvin/php-rrule) v3.0.0 (MIT), including its 18 localization catalogs and CLDR Windows timezone mapping generated via `scripts/sync-i18n.py`, and its upstream basis [python-dateutil](https://github.com/dateutil/dateutil) (BSD-3-Clause). Full third-party licence notices are preserved in [NOTICE](NOTICE).
+Based on [rlanvin/php-rrule](https://github.com/rlanvin/php-rrule) v3.0.0 (MIT), including its 18 localization catalogs and 137 Windows timezone mappings (from [Unicode CLDR](https://github.com/unicode-org/cldr) `territory="001"`, `Unicode-DFS-2016`) generated via `scripts/sync-i18n.py`, and its upstream basis [python-dateutil](https://github.com/dateutil/dateutil) (BSD-3-Clause). Full third-party licence notices are preserved in [NOTICE](NOTICE).
 
 ## Status and licence
 

@@ -547,3 +547,236 @@ func TestRRuleConcurrentSafety(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+func TestGateCandidateBudgetAndCompactTimeset(t *testing.T) {
+	// Dense yearly rule with full 24x60x60 timeset parses without materializing
+	// 86,400 tuples, and querying one occurrence after a later date hits
+	// MaxIterations instead of scanning millions of skipped candidates.
+	var hours, mins, secs []int
+	for h := 0; h < 24; h++ {
+		hours = append(hours, h)
+	}
+	for m := 0; m < 60; m++ {
+		mins = append(mins, m)
+		secs = append(secs, m)
+	}
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	dense, err := rrule.New(rrule.RuleParts{
+		Freq:     rrule.Yearly,
+		DTStart:  &start,
+		ByHour:   hours,
+		ByMinute: mins,
+		BySecond: secs,
+		Count:    100000,
+	}, rrule.WithMaxIterations(200))
+	if err != nil {
+		t.Fatalf("New dense rule: %v", err)
+	}
+	after := time.Date(2026, 1, 1, 1, 0, 0, 0, time.UTC)
+	if _, _, err := dense.NthOccurrenceAfter(after, 1); !errors.Is(err, rrule.ErrLimitExceeded) {
+		t.Fatalf("NthOccurrenceAfter dense err = %v, want ErrLimitExceeded", err)
+	}
+	if _, err := dense.OccursAt(after); !errors.Is(err, rrule.ErrLimitExceeded) {
+		t.Fatalf("OccursAt dense with COUNT err = %v, want ErrLimitExceeded", err)
+	}
+
+	// Duplicate BYMONTH and ordinal BYDAY entries are deduplicated without breaking Rule().
+	dupParts := rrule.RuleParts{
+		Freq:    rrule.Yearly,
+		DTStart: &start,
+		ByMonth: []int{1, 1, 1, 1, 6, 6},
+		ByDay:   []rrule.NthWeekday{rrule.Nth(1, rrule.Monday), rrule.Nth(1, rrule.Monday), rrule.Nth(-1, rrule.Friday)},
+		Count:   4,
+	}
+	dupR, err := rrule.New(dupParts)
+	if err != nil {
+		t.Fatalf("New dupParts: %v", err)
+	}
+	if len(dupR.Rule().ByMonth) != 6 {
+		t.Errorf("Rule().ByMonth len = %d, want 6 (original preserved)", len(dupR.Rule().ByMonth))
+	}
+	occs, err := dupR.Occurrences(0)
+	if err != nil || len(occs) != 4 {
+		t.Fatalf("dupR Occurrences = %d, %v; want 4", len(occs), err)
+	}
+}
+
+func TestGateDSTConsistencyAndOrdering(t *testing.T) {
+	ny := mustLoc(t, "America/New_York")
+
+	// ParseDate and Parse DTSTART both advance spring-forward gap times forward (02:30 -> 03:30-04:00).
+	gapDate, err := rrule.ParseDate("2026-03-08 02:30:00", ny)
+	if err != nil {
+		t.Fatalf("ParseDate gap: %v", err)
+	}
+	wantGap := time.Date(2026, 3, 8, 3, 30, 0, 0, ny)
+	if !gapDate.Equal(wantGap) {
+		t.Errorf("ParseDate(2026-03-08 02:30:00, NY) = %v, want %v", gapDate, wantGap)
+	}
+
+	gapRule, err := rrule.Parse("DTSTART;TZID=America/New_York:20260308T023000\nRRULE:FREQ=DAILY;COUNT=1")
+	if err != nil {
+		t.Fatalf("Parse gap DTSTART: %v", err)
+	}
+	if !gapRule.DTStart().Equal(wantGap) {
+		t.Errorf("gapRule.DTStart() = %v, want %v", gapRule.DTStart(), wantGap)
+	}
+
+	// Daily rule crossing spring-forward: OccursAt recognizes shifted 03:30-04:00.
+	crossRule, err := rrule.Parse("DTSTART;TZID=America/New_York:20260307T023000\nRRULE:FREQ=DAILY;COUNT=3")
+	if err != nil {
+		t.Fatalf("Parse crossRule: %v", err)
+	}
+	crossOccs, err := crossRule.Occurrences(0)
+	if err != nil || len(crossOccs) != 3 {
+		t.Fatalf("crossRule Occurrences = %v, %v", crossOccs, err)
+	}
+	for _, occ := range crossOccs {
+		ok, err := crossRule.OccursAt(occ)
+		if err != nil || !ok {
+			t.Errorf("crossRule.OccursAt(%v) = %v, %v; want true", occ, ok, err)
+		}
+	}
+
+	// Infinite daily rule crossing spring-forward (analytical OccursAt path).
+	infCross, err := rrule.Parse("DTSTART;TZID=America/New_York:20260307T023000\nRRULE:FREQ=DAILY")
+	if err != nil {
+		t.Fatalf("Parse infCross: %v", err)
+	}
+	if ok, err := infCross.OccursAt(wantGap); err != nil || !ok {
+		t.Errorf("infCross.OccursAt(03:30-04:00) = %v, %v; want true", ok, err)
+	}
+
+	// NormalizeTime preserves distinct fall-back instants.
+	firstFallback, err := time.Parse(time.RFC3339Nano, "2026-11-01T01:30:00.500000000-04:00")
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondFallback, err := time.Parse(time.RFC3339Nano, "2026-11-01T01:30:00.500000000-05:00")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n1 := rrule.NormalizeTime(firstFallback.In(ny))
+	n2 := rrule.NormalizeTime(secondFallback.In(ny))
+	if n1.Equal(n2) {
+		t.Errorf("NormalizeTime collapsed distinct fall-back instants: %v == %v", n1, n2)
+	}
+	if n1.Nanosecond() != 0 || n2.Nanosecond() != 0 {
+		t.Errorf("NormalizeTime did not strip nanoseconds: %v, %v", n1, n2)
+	}
+
+	// Fall-back analytical OccursAt matches only the emitted instant (EDT -04:00), not EST -05:00.
+	fbRule, err := rrule.Parse("DTSTART;TZID=America/New_York:20261101T003000\nRRULE:FREQ=HOURLY")
+	if err != nil {
+		t.Fatalf("Parse fbRule: %v", err)
+	}
+	if ok, err := fbRule.OccursAt(n1); err != nil || !ok {
+		t.Errorf("fbRule.OccursAt(first fall-back %v) = %v, %v; want true", n1, ok, err)
+	}
+	if ok, err := fbRule.OccursAt(n2); err != nil || ok {
+		t.Errorf("fbRule.OccursAt(second fall-back %v) = %v, %v; want false", n2, ok, err)
+	}
+
+	// BYHOUR=2,3;BYMINUTE=0,30 on NY spring-forward emits strictly sorted, deduplicated times.
+	dupGap, err := rrule.Parse("DTSTART;TZID=America/New_York:20260308T000000\nRRULE:FREQ=DAILY;BYHOUR=2,3;BYMINUTE=0,30;UNTIL=20260308T235959Z")
+	if err != nil {
+		t.Fatalf("Parse dupGap: %v", err)
+	}
+	gotGap, err := dupGap.Occurrences(0)
+	if err != nil {
+		t.Fatalf("dupGap Occurrences: %v", err)
+	}
+	wantDedup := []time.Time{
+		time.Date(2026, 3, 8, 3, 0, 0, 0, ny),
+		time.Date(2026, 3, 8, 3, 30, 0, 0, ny),
+	}
+	assertTimesEqual(t, gotGap, wantDedup)
+
+	// BYSECOND=60 is recognized by OccursAt.
+	leapSecRule, err := rrule.Parse("DTSTART:20260101T090000Z\nRRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0;BYSECOND=60")
+	if err != nil {
+		t.Fatalf("Parse leapSecRule: %v", err)
+	}
+	occs60, err := leapSecRule.Occurrences(2)
+	if err != nil || len(occs60) != 2 {
+		t.Fatalf("leapSecRule Occurrences = %v, %v", occs60, err)
+	}
+	for _, occ := range occs60 {
+		if ok, err := leapSecRule.OccursAt(occ); err != nil || !ok {
+			t.Errorf("leapSecRule.OccursAt(%v) = %v, %v; want true", occ, ok, err)
+		}
+	}
+}
+
+func TestGatePreLimitAndIntegerBounds(t *testing.T) {
+	// Oversized RuleParts slice rejected before cloning.
+	bigSlice := make([]int, 600)
+	for i := range bigSlice {
+		bigSlice[i] = 1
+	}
+	if _, err := rrule.New(rrule.RuleParts{Freq: rrule.Yearly, ByMonth: bigSlice}); !errors.Is(err, rrule.ErrLimitExceeded) {
+		t.Errorf("oversized RuleParts err = %v, want ErrLimitExceeded", err)
+	}
+
+	// NewFromMap rejects oversized map, oversized string list, out-of-range int64/float64,
+	// and avoids formatting arbitrary []any elements with %v.
+	bigMap := make(map[string]any, 40)
+	for i := 0; i < 40; i++ {
+		bigMap["K"+strings.Repeat("x", i)] = 1
+	}
+	if _, err := rrule.NewFromMap(bigMap); !errors.Is(err, rrule.ErrLimitExceeded) {
+		t.Errorf("oversized map err = %v, want ErrLimitExceeded", err)
+	}
+	if _, err := rrule.NewFromMap(map[string]any{
+		"FREQ":    "DAILY",
+		"BYMONTH": strings.Repeat("1,", 600) + "1",
+	}); !errors.Is(err, rrule.ErrLimitExceeded) {
+		t.Errorf("oversized string list err = %v, want ErrLimitExceeded", err)
+	}
+	if _, err := rrule.NewFromMap(map[string]any{
+		"FREQ": int64(1)<<32 + int64(rrule.Daily),
+	}); !errors.Is(err, rrule.ErrInvalidRule) {
+		t.Errorf("wrapped int64 FREQ err = %v, want ErrInvalidRule", err)
+	}
+	sentinel := map[string]string{"secret": "DO_NOT_ECHO_THIS"}
+	_, err := rrule.NewFromMap(map[string]any{
+		"FREQ":    "DAILY",
+		"BYMONTH": []any{sentinel},
+	})
+	if !errors.Is(err, rrule.ErrInvalidRule) {
+		t.Errorf("invalid []any element err = %v, want ErrInvalidRule", err)
+	} else if strings.Contains(err.Error(), "DO_NOT_ECHO_THIS") {
+		t.Errorf("error echoed recursive []any element value: %v", err)
+	}
+
+	// Year bounds enforced on weekly spillover and analytical OccursAt.
+	limits := rrule.DefaultLimits()
+	limits.MaxYear = 2026
+	spillRule, err := rrule.Parse("DTSTART:20261229T090000Z\nRRULE:FREQ=WEEKLY;BYDAY=TU,FR;COUNT=3", rrule.WithLimits(limits))
+	if err != nil {
+		t.Fatalf("Parse spillRule: %v", err)
+	}
+	if _, err := spillRule.Occurrences(0); !errors.Is(err, rrule.ErrLimitExceeded) {
+		t.Errorf("weekly spillover past MaxYear err = %v, want ErrLimitExceeded", err)
+	}
+	infYear, err := rrule.Parse("DTSTART:20260101T090000Z\nRRULE:FREQ=DAILY", rrule.WithLimits(limits))
+	if err != nil {
+		t.Fatalf("Parse infYear: %v", err)
+	}
+	if ok, err := infYear.OccursAt(time.Date(2027, 1, 1, 9, 0, 0, 0, time.UTC)); !errors.Is(err, rrule.ErrLimitExceeded) || ok {
+		t.Errorf("OccursAt past MaxYear = (%v, %v), want (false, ErrLimitExceeded)", ok, err)
+	}
+
+	// Order-independent RRULE before DTSTART still validates UNTIL format.
+	if _, err := rrule.Parse("RRULE:FREQ=DAILY;UNTIL=20260110T090000Z\nDTSTART:20260101"); !errors.Is(err, rrule.ErrInvalidRFC) {
+		t.Errorf("RRULE before DATE DTSTART with UTC UNTIL err = %v, want ErrInvalidRFC", err)
+	}
+
+	// ParseTimeZone rejects raw overlength whitespace-padded input and non-digit fixed offset.
+	if _, err := rrule.ParseTimeZone(strings.Repeat(" ", 200) + "UTC"); !errors.Is(err, rrule.ErrInvalidTimezone) {
+		t.Errorf("overlength padded TZID err = %v, want ErrInvalidTimezone", err)
+	}
+	if _, err := rrule.ParseTimeZone("+-1:00"); !errors.Is(err, rrule.ErrInvalidTimezone) {
+		t.Errorf("malformed fixed offset +-1:00 err = %v, want ErrInvalidTimezone", err)
+	}
+}

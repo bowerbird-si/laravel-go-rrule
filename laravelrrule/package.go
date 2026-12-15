@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"time"
 
@@ -70,7 +69,7 @@ func (p *Package) Register(app *laravel.Registrar) error {
 		limits:         limits,
 		locale:         cfg.Locale,
 		fallbackLocale: cfg.FallbackLocale,
-		customLocales:  maps.Clone(cfg.CustomLocales),
+		customLocales:  cfg.Clone().CustomLocales,
 		message:        cfg.Message,
 		config:         cfg.Clone(),
 	}

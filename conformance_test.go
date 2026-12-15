@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -70,24 +71,46 @@ func loadConformancePair(t *testing.T, group string) ([]map[string]any, map[stri
 	}
 
 	cases := make([]map[string]any, 0, len(cb.Cases))
+	seenCases := make(map[string]struct{}, len(cb.Cases))
 	for _, raw := range cb.Cases {
 		var m map[string]any
 		if err := json.Unmarshal(raw, &m); err != nil {
 			t.Fatalf("unmarshal case in %s: %v", group, err)
 		}
+		id, ok := m["id"].(string)
+		if !ok || id == "" {
+			t.Fatalf("%s: case missing non-empty id", group)
+		}
+		if _, dup := seenCases[id]; dup {
+			t.Fatalf("%s: duplicate case id %q", group, id)
+		}
+		seenCases[id] = struct{}{}
 		cases = append(cases, m)
 	}
 
 	outs := make(map[string]commonOut, len(fb.Cases))
 	for _, item := range fb.Cases {
+		if item.ID == "" {
+			t.Fatalf("%s: fixture missing id", group)
+		}
+		if _, dup := outs[item.ID]; dup {
+			t.Fatalf("%s: duplicate fixture id %q", group, item.ID)
+		}
 		var out commonOut
 		if err := json.Unmarshal(item.Out, &out); err != nil {
 			t.Fatalf("unmarshal fixture out %s#%s: %v", group, item.ID, err)
 		}
 		outs[item.ID] = out
 	}
-	if len(cases) != len(outs) {
-		t.Fatalf("%s: case count %d != fixture count %d", group, len(cases), len(outs))
+	for id := range seenCases {
+		if _, ok := outs[id]; !ok {
+			t.Fatalf("%s: missing fixture for case id %q", group, id)
+		}
+	}
+	for id := range outs {
+		if _, ok := seenCases[id]; !ok {
+			t.Fatalf("%s: extra fixture without matching case id %q", group, id)
+		}
 	}
 	return cases, outs
 }
@@ -560,13 +583,7 @@ func TestConformanceRRuleParse(t *testing.T) {
 					assertPHPTimeSlice(t, id, got, exp.Occurrences)
 				}
 				if exp.Rule != nil {
-					rp := r.Rule()
-					if freqStr, ok := exp.Rule["FREQ"].(string); ok && !strings.EqualFold(rp.Freq.String(), freqStr) {
-						t.Errorf("%s: Rule().Freq = %q, want %q", id, rp.Freq.String(), freqStr)
-					}
-					if wkstStr, ok := exp.Rule["WKST"].(string); ok && !strings.EqualFold(rp.Wkst.String(), wkstStr) {
-						t.Errorf("%s: Rule().Wkst = %q, want %q", id, rp.Wkst.String(), wkstStr)
-					}
+					assertRulePartsMatchFixture(t, id, r.Rule(), exp.Rule)
 				}
 
 			case "expand":
@@ -619,7 +636,25 @@ func TestConformanceRRuleParse(t *testing.T) {
 				assertPHPTimeSlice(t, id, got, exp.Occurrences)
 
 			case "parse_date":
-				dt, err := parseFixtureDate(t, c["input"])
+				var dt time.Time
+				var err error
+				switch inp := c["input"].(type) {
+				case float64:
+					// Exercise production numeric timestamp parsing in NewFromMap.
+					var r *rrule.RRule
+					r, err = rrule.NewFromMap(map[string]any{
+						"FREQ":    "DAILY",
+						"COUNT":   1,
+						"DTSTART": inp,
+					})
+					if err == nil {
+						dt = r.DTStart()
+					}
+				case string:
+					dt, err = rrule.ParseDate(inp, time.UTC)
+				default:
+					dt, err = parseFixtureDate(t, c["input"])
+				}
 				if !exp.OK {
 					if err == nil {
 						t.Fatalf("%s: expected error, got %v", id, dt)
@@ -627,7 +662,10 @@ func TestConformanceRRuleParse(t *testing.T) {
 					return
 				}
 				if err != nil {
-					t.Fatalf("%s: parseFixtureDate error: %v", id, err)
+					t.Fatalf("%s: parse_date error: %v", id, err)
+				}
+				if dt.Nanosecond() != 0 {
+					t.Errorf("%s: Nanosecond() = %d, want 0 (fractional seconds must be truncated)", id, dt.Nanosecond())
 				}
 				if got := formatPHPTime(dt); got != exp.Formatted {
 					t.Errorf("%s: formatted = %q, want %q", id, got, exp.Formatted)
@@ -795,5 +833,145 @@ func TestConformanceHumanReadable(t *testing.T) {
 				t.Errorf("%s: HumanReadable = %q, want %q", id, got, exp.Text)
 			}
 		})
+	}
+}
+
+func assertRulePartsMatchFixture(t *testing.T, id string, rp rrule.RuleParts, want map[string]any) {
+	t.Helper()
+
+	if freqStr, ok := want["FREQ"].(string); ok {
+		if !strings.EqualFold(rp.Freq.String(), freqStr) {
+			t.Errorf("%s: Rule().Freq = %q, want %q", id, rp.Freq.String(), freqStr)
+		}
+	}
+	if wkstStr, ok := want["WKST"].(string); ok {
+		if !strings.EqualFold(rp.Wkst.String(), wkstStr) {
+			t.Errorf("%s: Rule().Wkst = %q, want %q", id, rp.Wkst.String(), wkstStr)
+		}
+	}
+
+	assertOptionalTime := func(name string, got *time.Time, raw any) {
+		if raw == nil {
+			if got != nil {
+				t.Errorf("%s: Rule().%s = %v, want nil", id, name, *got)
+			}
+			return
+		}
+		if got == nil {
+			t.Errorf("%s: Rule().%s = nil, want %v", id, name, raw)
+			return
+		}
+		expDT, err := parseFixtureDate(t, raw)
+		if err != nil {
+			t.Fatalf("%s: parse expected %s (%v): %v", id, name, raw, err)
+		}
+		if !got.Equal(expDT) {
+			t.Errorf("%s: Rule().%s = %s, want %s", id, name, formatPHPTime(*got), formatPHPTime(expDT))
+		}
+		if got.Nanosecond() != 0 {
+			t.Errorf("%s: Rule().%s.Nanosecond() = %d, want 0", id, name, got.Nanosecond())
+		}
+	}
+	assertOptionalTime("DTSTART", rp.DTStart, want["DTSTART"])
+	assertOptionalTime("UNTIL", rp.Until, want["UNTIL"])
+
+	parseWantInt := func(name string, raw any) int {
+		if raw == nil {
+			return 0
+		}
+		switch v := raw.(type) {
+		case float64:
+			return int(v)
+		case string:
+			n, err := strconv.Atoi(v)
+			if err != nil {
+				t.Fatalf("%s: parse expected %s=%q: %v", id, name, v, err)
+			}
+			return n
+		default:
+			t.Fatalf("%s: unexpected %s type %T", id, name, raw)
+			return 0
+		}
+	}
+	if wantCount := parseWantInt("COUNT", want["COUNT"]); rp.Count != wantCount {
+		t.Errorf("%s: Rule().Count = %d, want %d", id, rp.Count, wantCount)
+	}
+	if wantInterval := parseWantInt("INTERVAL", want["INTERVAL"]); rp.Interval != wantInterval {
+		t.Errorf("%s: Rule().Interval = %d, want %d", id, rp.Interval, wantInterval)
+	}
+
+	assertIntPart := func(name string, got []int, raw any) {
+		if raw == nil {
+			if len(got) != 0 {
+				t.Errorf("%s: Rule().%s = %v, want empty", id, name, got)
+			}
+			return
+		}
+		var wantSlice []int
+		switch v := raw.(type) {
+		case float64:
+			wantSlice = []int{int(v)}
+		case string:
+			for _, item := range strings.Split(v, ",") {
+				n, err := strconv.Atoi(strings.TrimSpace(item))
+				if err != nil {
+					t.Fatalf("%s: parse expected %s=%q: %v", id, name, v, err)
+				}
+				wantSlice = append(wantSlice, n)
+			}
+		case []any:
+			for _, elem := range v {
+				wantSlice = append(wantSlice, parseWantInt(name, elem))
+			}
+		default:
+			t.Fatalf("%s: unexpected %s type %T", id, name, raw)
+		}
+		if len(got) != len(wantSlice) {
+			t.Errorf("%s: Rule().%s = %v, want %v", id, name, got, wantSlice)
+			return
+		}
+		for i := range got {
+			if got[i] != wantSlice[i] {
+				t.Errorf("%s: Rule().%s[%d] = %d, want %d", id, name, i, got[i], wantSlice[i])
+			}
+		}
+	}
+
+	assertIntPart("BYSECOND", rp.BySecond, want["BYSECOND"])
+	assertIntPart("BYMINUTE", rp.ByMinute, want["BYMINUTE"])
+	assertIntPart("BYHOUR", rp.ByHour, want["BYHOUR"])
+	assertIntPart("BYMONTHDAY", rp.ByMonthDay, want["BYMONTHDAY"])
+	assertIntPart("BYYEARDAY", rp.ByYearDay, want["BYYEARDAY"])
+	assertIntPart("BYWEEKNO", rp.ByWeekNo, want["BYWEEKNO"])
+	assertIntPart("BYMONTH", rp.ByMonth, want["BYMONTH"])
+	assertIntPart("BYSETPOS", rp.BySetPos, want["BYSETPOS"])
+
+	if rawByDay := want["BYDAY"]; rawByDay == nil {
+		if len(rp.ByDay) != 0 {
+			t.Errorf("%s: Rule().ByDay = %v, want empty", id, rp.ByDay)
+		}
+	} else {
+		var wantTokens []string
+		switch v := rawByDay.(type) {
+		case string:
+			for _, tok := range strings.Split(v, ",") {
+				wantTokens = append(wantTokens, strings.ToUpper(strings.TrimSpace(tok)))
+			}
+		case []any:
+			for _, elem := range v {
+				wantTokens = append(wantTokens, strings.ToUpper(strings.TrimSpace(fmt.Sprint(elem))))
+			}
+		default:
+			t.Fatalf("%s: unexpected BYDAY type %T", id, rawByDay)
+		}
+		if len(rp.ByDay) != len(wantTokens) {
+			t.Errorf("%s: Rule().ByDay = %v, want %v", id, rp.ByDay, wantTokens)
+		} else {
+			for i := range rp.ByDay {
+				if rp.ByDay[i].String() != wantTokens[i] {
+					t.Errorf("%s: Rule().ByDay[%d] = %q, want %q", id, i, rp.ByDay[i].String(), wantTokens[i])
+				}
+			}
+		}
 	}
 }

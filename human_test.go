@@ -145,4 +145,31 @@ func TestHumanReadableCustomOverrideAndErrors(t *testing.T) {
 	if _, err := r.HumanReadable(rrule.WithLocale("invalid_locale_tag")); !errors.Is(err, rrule.ErrInvalidLocale) {
 		t.Errorf("invalid locale err = %v, want ErrInvalidLocale", err)
 	}
+
+	// Default English fallback when only an unknown locale is supplied.
+	fbOut, err := r.HumanReadable(rrule.WithLocale("xx"))
+	if err != nil {
+		t.Fatalf("HumanReadable default fallback: %v", err)
+	}
+	wantEN := "yearly, starting from 2017-02-02 00:00:00, until 2017-02-05 00:00:00"
+	if fbOut != wantEN {
+		t.Errorf("default fallback = %q, want %q", fbOut, wantEN)
+	}
+
+	// Overlength locale error does not echo the oversized string.
+	hugeLocale := strings.Repeat("a", 200)
+	_, err = r.HumanReadable(rrule.WithLocale(hugeLocale))
+	if !errors.Is(err, rrule.ErrInvalidLocale) {
+		t.Errorf("overlength locale err = %v, want ErrInvalidLocale", err)
+	} else if strings.Contains(err.Error(), hugeLocale) {
+		t.Errorf("overlength locale error echoed entire input")
+	}
+
+	// C.UTF-8 is accepted; invalid C. suffix is rejected.
+	if got, err := r.HumanReadable(rrule.WithLocale("C.UTF-8")); err != nil || got != wantEN {
+		t.Errorf("C.UTF-8 = (%q, %v), want (%q, nil)", got, err, wantEN)
+	}
+	if _, err := r.HumanReadable(rrule.WithLocale("C.bad!charset")); !errors.Is(err, rrule.ErrInvalidLocale) {
+		t.Errorf("C.bad!charset err = %v, want ErrInvalidLocale", err)
+	}
 }

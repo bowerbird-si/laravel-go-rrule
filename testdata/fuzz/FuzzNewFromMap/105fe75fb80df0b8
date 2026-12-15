@@ -1,0 +1,8 @@
+go test fuzz v1
+string("J7")
+int64(-43)
+int64(103)
+int64(1767225574)
+string("08ñ")
+string("")
+string("7")

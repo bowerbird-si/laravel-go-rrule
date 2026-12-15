@@ -1,3 +1,7 @@
+// Ported from rlanvin/php-rrule v3.0.0 (93a083db12dcb6f58e4840392a22e158ce96f1ff)
+// Source: https://github.com/rlanvin/php-rrule
+// Licence: MIT (see NOTICE).
+
 package rrule
 
 import (
@@ -14,6 +18,14 @@ import (
 type PluralForms struct {
 	Exact map[string]string
 	Else  string
+}
+
+// Clone returns a deep copy of p with its Exact map cloned.
+func (p PluralForms) Clone() PluralForms {
+	if p.Exact != nil {
+		p.Exact = maps.Clone(p.Exact)
+	}
+	return p
 }
 
 func (p PluralForms) selectKey(key string) string {
@@ -90,6 +102,37 @@ type LocaleTable struct {
 	Months                   [13]string
 	Weekdays                 [8]string
 	WeekdaysShortenedForList [8]string
+}
+
+// Clone returns a deep copy of t with all nested [PluralForms.Exact] maps cloned.
+func (t LocaleTable) Clone() LocaleTable {
+	t.Yearly = t.Yearly.Clone()
+	t.Monthly = t.Monthly.Clone()
+	t.Weekly = t.Weekly.Clone()
+	t.Daily = t.Daily.Clone()
+	t.Hourly = t.Hourly.Clone()
+	t.Minutely = t.Minutely.Clone()
+	t.Secondly = t.Secondly.Clone()
+	t.Count = t.Count.Clone()
+	t.XOfTheY = t.XOfTheY.Clone()
+	t.ByMonth = t.ByMonth.Clone()
+	t.ByWeekday = t.ByWeekday.Clone()
+	t.NthWeekday = t.NthWeekday.Clone()
+	t.NegNthWeekday = t.NegNthWeekday.Clone()
+	t.ByWeekNo = t.ByWeekNo.Clone()
+	t.ByMonthDay = t.ByMonthDay.Clone()
+	t.NthMonthDay = t.NthMonthDay.Clone()
+	t.NegNthMonthDay = t.NegNthMonthDay.Clone()
+	t.ByYearDay = t.ByYearDay.Clone()
+	t.NthYearDay = t.NthYearDay.Clone()
+	t.NegNthYearDay = t.NegNthYearDay.Clone()
+	t.ByHour = t.ByHour.Clone()
+	t.ByMinute = t.ByMinute.Clone()
+	t.BySecond = t.BySecond.Clone()
+	t.BySetPos = t.BySetPos.Clone()
+	t.NthSetPos = t.NthSetPos.Clone()
+	t.NegNthSetPos = t.NegNthSetPos.Clone()
+	return t
 }
 
 func mergeLocaleTables(base, override LocaleTable) LocaleTable {
@@ -267,11 +310,12 @@ func WithIncludeUntil(v bool) HumanOption {
 // or region tag (for example "fr_BE" or "xx"), replacing PHP's custom_path
 // without loading files from disk.
 func WithCustomLocale(locale string, table LocaleTable) HumanOption {
+	cloned := table.Clone()
 	return func(c *humanConfig) {
 		if c.customLocales == nil {
 			c.customLocales = make(map[string]LocaleTable)
 		}
-		c.customLocales[locale] = table
+		c.customLocales[locale] = cloned.Clone()
 	}
 }
 
@@ -279,23 +323,29 @@ func WithCustomLocale(locale string, table LocaleTable) HumanOption {
 // language_REGION file keys, matching PHP's non-intl i18nFilesToLoad grammar:
 // ^([a-z]{2})(?:(?:_|-)[A-Z][a-z]+)?(?:(?:_|-)([A-Za-z]{2}))?(?:(?:_|-)[A-Z]*)?(?:\.[a-zA-Z\-0-9]*)?$
 func parseLocaleFiles(locale string) ([]string, error) {
-	if len(locale) == 0 || len(locale) > MaxLocaleLength {
-		return nil, fmt.Errorf("%w: %q", ErrInvalidLocale, locale)
+	if len(locale) == 0 {
+		return nil, fmt.Errorf("%w: empty locale", ErrInvalidLocale)
+	}
+	if len(locale) > MaxLocaleLength {
+		return nil, fmt.Errorf("%w: locale length %d exceeds max %d", ErrInvalidLocale, len(locale), MaxLocaleLength)
 	}
 	// Match PHP C/POSIX fallback when default locale is C.
-	if locale == "C" || strings.HasPrefix(locale, "C.") || locale == "POSIX" {
+	if locale == "C" || locale == "POSIX" {
+		return []string{"en"}, nil
+	}
+	if strings.HasPrefix(locale, "C.") {
+		charset := locale[2:]
+		if !isValidLocaleCharset(charset) {
+			return nil, fmt.Errorf("%w: invalid charset in locale %q", ErrInvalidLocale, locale)
+		}
 		return []string{"en"}, nil
 	}
 
 	s := locale
 	// Strip optional .charset suffix (e.g. .UTF-8)
 	if dot := strings.IndexByte(s, '.'); dot >= 0 {
-		charset := s[dot+1:]
-		for i := 0; i < len(charset); i++ {
-			b := charset[i]
-			if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-') {
-				return nil, fmt.Errorf("%w: invalid charset in locale %q", ErrInvalidLocale, locale)
-			}
+		if !isValidLocaleCharset(s[dot+1:]) {
+			return nil, fmt.Errorf("%w: invalid charset in locale %q", ErrInvalidLocale, locale)
 		}
 		s = s[:dot]
 	}
@@ -345,6 +395,16 @@ func parseLocaleFiles(locale string) ([]string, error) {
 		return []string{lang, lang + "_" + region}, nil
 	}
 	return []string{lang}, nil
+}
+
+func isValidLocaleCharset(charset string) bool {
+	for i := 0; i < len(charset); i++ {
+		b := charset[i]
+		if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 func isLowerASCII(s string) bool {

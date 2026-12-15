@@ -1,0 +1,8 @@
+go test fuzz v1
+string("MONTHLY")
+int64(2)
+int64(70)
+int64(1767225574)
+string("1MO,-1FR")
+string("")
+string("SA")

@@ -1,10 +1,23 @@
+// Ported from rlanvin/php-rrule v3.0.0 (93a083db12dcb6f58e4840392a22e158ce96f1ff)
+// Source: https://github.com/rlanvin/php-rrule
+// Licence: MIT (see NOTICE).
+
 package rrule
 
 import (
+	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
+)
+
+const (
+	maxRFCLineParams = 32
+	maxMapPartsKeys  = 32
+	minUnixYear1     = int64(-62135596800) // 0001-01-01T00:00:00Z
+	maxUnixYear9999  = int64(253402300799) // 9999-12-31T23:59:59Z
 )
 
 type rfcProperty struct {
@@ -16,6 +29,9 @@ type rfcProperty struct {
 func validateRawInput(input string, limits Limits) error {
 	if len(input) > limits.MaxInputLength {
 		return fmt.Errorf("%w: input length %d exceeds max %d", ErrLimitExceeded, len(input), limits.MaxInputLength)
+	}
+	if strings.Count(input, "\n") > limits.MaxLines {
+		return fmt.Errorf("%w: line count exceeds max %d", ErrLimitExceeded, limits.MaxLines)
 	}
 	if strings.ContainsRune(input, 0) {
 		return fmt.Errorf("%w: input contains NUL byte", ErrInvalidRFC)
@@ -63,6 +79,9 @@ func parseRFCLine(line string, defaultName string) (rfcProperty, error) {
 	left := line[:colonIdx]
 	prop.value = line[colonIdx+1:]
 
+	if strings.Count(left, ";") > maxRFCLineParams {
+		return rfcProperty{}, fmt.Errorf("%w: too many property parameters (max %d)", ErrLimitExceeded, maxRFCLineParams)
+	}
 	parts := strings.Split(left, ";")
 	prop.name = parts[0]
 	for _, pair := range parts[1:] {
@@ -102,6 +121,7 @@ func parseRRuleString(input string, cfg config) (RuleParts, dtstartKind, error) 
 		defaultName = "RRULE"
 	}
 
+	var rruleVal string
 	for _, line := range lines {
 		prop, err := parseRFCLine(line, defaultName)
 		if err != nil {
@@ -126,12 +146,16 @@ func parseRRuleString(input string, cfg config) (RuleParts, dtstartKind, error) 
 			if nbRRule > 1 {
 				return RuleParts{}, dtstartNone, fmt.Errorf("%w: there can be only one RRULE", ErrMultipleRRule)
 			}
-			if err := parseRRuleValue(prop.value, &parts, dtKind, cfg); err != nil {
-				return RuleParts{}, dtstartNone, err
-			}
+			rruleVal = prop.value
 
 		default:
 			return RuleParts{}, dtstartNone, fmt.Errorf("%w: %q", ErrUnsupportedProperty, prop.name)
+		}
+	}
+
+	if nbRRule > 0 {
+		if err := parseRRuleValue(rruleVal, &parts, dtKind, cfg); err != nil {
+			return RuleParts{}, dtstartNone, err
 		}
 	}
 
@@ -196,10 +220,10 @@ func parseRRuleValue(raw string, parts *RuleParts, dtKind dtstartKind, cfg confi
 	if raw == "" {
 		return fmt.Errorf("%w: empty RRULE value", ErrInvalidRFC)
 	}
-	pairs := strings.Split(raw, ";")
-	if len(pairs) > cfg.limits.MaxPartValues {
-		return fmt.Errorf("%w: RRULE has %d parts, max %d", ErrLimitExceeded, len(pairs), cfg.limits.MaxPartValues)
+	if strings.Count(raw, ";")+1 > cfg.limits.MaxPartValues {
+		return fmt.Errorf("%w: RRULE part count exceeds max %d", ErrLimitExceeded, cfg.limits.MaxPartValues)
 	}
+	pairs := strings.Split(raw, ";")
 
 	for _, pair := range pairs {
 		kv := strings.Split(pair, "=")
@@ -268,29 +292,29 @@ func parseRRuleValue(raw string, parts *RuleParts, dtKind dtstartKind, cfg confi
 		case "BYSECOND":
 			vals, err := parseIntList(val, 0, 60, false, cfg.limits.MaxPartValues)
 			if err != nil {
-				return fmt.Errorf("%w: BYSECOND: %v", ErrInvalidRule, err)
+				return wrapIntListErr("BYSECOND", err)
 			}
 			parts.BySecond = vals
 
 		case "BYMINUTE":
 			vals, err := parseIntList(val, 0, 59, false, cfg.limits.MaxPartValues)
 			if err != nil {
-				return fmt.Errorf("%w: BYMINUTE: %v", ErrInvalidRule, err)
+				return wrapIntListErr("BYMINUTE", err)
 			}
 			parts.ByMinute = vals
 
 		case "BYHOUR":
 			vals, err := parseIntList(val, 0, 23, false, cfg.limits.MaxPartValues)
 			if err != nil {
-				return fmt.Errorf("%w: BYHOUR: %v", ErrInvalidRule, err)
+				return wrapIntListErr("BYHOUR", err)
 			}
 			parts.ByHour = vals
 
 		case "BYDAY":
-			items := strings.Split(val, ",")
-			if len(items) > cfg.limits.MaxPartValues {
-				return fmt.Errorf("%w: BYDAY has %d entries, max %d", ErrLimitExceeded, len(items), cfg.limits.MaxPartValues)
+			if strings.Count(val, ",")+1 > cfg.limits.MaxPartValues {
+				return fmt.Errorf("%w: BYDAY entries exceed max %d", ErrLimitExceeded, cfg.limits.MaxPartValues)
 			}
+			items := strings.Split(val, ",")
 			out := make([]NthWeekday, 0, len(items))
 			for _, item := range items {
 				nw, err := ParseNthWeekday(item)
@@ -304,35 +328,35 @@ func parseRRuleValue(raw string, parts *RuleParts, dtKind dtstartKind, cfg confi
 		case "BYMONTHDAY":
 			vals, err := parseIntList(val, -31, 31, true, cfg.limits.MaxPartValues)
 			if err != nil {
-				return fmt.Errorf("%w: BYMONTHDAY: %v", ErrInvalidRule, err)
+				return wrapIntListErr("BYMONTHDAY", err)
 			}
 			parts.ByMonthDay = vals
 
 		case "BYYEARDAY":
 			vals, err := parseIntList(val, -366, 366, true, cfg.limits.MaxPartValues)
 			if err != nil {
-				return fmt.Errorf("%w: BYYEARDAY: %v", ErrInvalidRule, err)
+				return wrapIntListErr("BYYEARDAY", err)
 			}
 			parts.ByYearDay = vals
 
 		case "BYWEEKNO":
 			vals, err := parseIntList(val, -53, 53, true, cfg.limits.MaxPartValues)
 			if err != nil {
-				return fmt.Errorf("%w: BYWEEKNO: %v", ErrInvalidRule, err)
+				return wrapIntListErr("BYWEEKNO", err)
 			}
 			parts.ByWeekNo = vals
 
 		case "BYMONTH":
 			vals, err := parseIntList(val, 1, 12, false, cfg.limits.MaxPartValues)
 			if err != nil {
-				return fmt.Errorf("%w: BYMONTH: %v", ErrInvalidRule, err)
+				return wrapIntListErr("BYMONTH", err)
 			}
 			parts.ByMonth = vals
 
 		case "BYSETPOS":
 			vals, err := parseIntList(val, -366, 366, true, cfg.limits.MaxPartValues)
 			if err != nil {
-				return fmt.Errorf("%w: BYSETPOS: %v", ErrInvalidRule, err)
+				return wrapIntListErr("BYSETPOS", err)
 			}
 			parts.BySetPos = vals
 
@@ -352,6 +376,13 @@ func parseRRuleValue(raw string, parts *RuleParts, dtKind dtstartKind, cfg confi
 		}
 	}
 	return nil
+}
+
+func wrapIntListErr(name string, err error) error {
+	if errors.Is(err, ErrLimitExceeded) {
+		return err
+	}
+	return fmt.Errorf("%w: %s: %v", ErrInvalidRule, name, err)
 }
 
 func parseStrictInt(s string) (int, error) {
@@ -375,10 +406,10 @@ func parseStrictInt(s string) (int, error) {
 }
 
 func parseIntList(raw string, minVal, maxVal int, forbidZero bool, maxItems int) ([]int, error) {
-	items := strings.Split(raw, ",")
-	if len(items) > maxItems {
-		return nil, fmt.Errorf("%w: list has %d values, max %d", ErrLimitExceeded, len(items), maxItems)
+	if strings.Count(raw, ",")+1 > maxItems {
+		return nil, fmt.Errorf("%w: list values exceed max %d", ErrLimitExceeded, maxItems)
 	}
+	items := strings.Split(raw, ",")
 	out := make([]int, 0, len(items))
 	for _, item := range items {
 		n, err := parseStrictInt(item)
@@ -426,10 +457,10 @@ func parseRDateLine(line string, defaultLoc *time.Location, maxDates int) ([]tim
 		}
 	}
 
-	rawDates := strings.Split(prop.value, ",")
-	if len(rawDates) > maxDates {
-		return nil, fmt.Errorf("%w: RDATE count %d exceeds max %d", ErrLimitExceeded, len(rawDates), maxDates)
+	if strings.Count(prop.value, ",")+1 > maxDates {
+		return nil, fmt.Errorf("%w: RDATE count exceeds max %d", ErrLimitExceeded, maxDates)
 	}
+	rawDates := strings.Split(prop.value, ",")
 
 	dates := make([]time.Time, 0, len(rawDates))
 	for _, item := range rawDates {
@@ -492,10 +523,10 @@ func parseExDateLine(line string, defaultLoc *time.Location, maxDates int) ([]ti
 		}
 	}
 
-	rawDates := strings.Split(prop.value, ",")
-	if len(rawDates) > maxDates {
-		return nil, fmt.Errorf("%w: EXDATE count %d exceeds max %d", ErrLimitExceeded, len(rawDates), maxDates)
+	if strings.Count(prop.value, ",")+1 > maxDates {
+		return nil, fmt.Errorf("%w: EXDATE count exceeds max %d", ErrLimitExceeded, maxDates)
 	}
+	rawDates := strings.Split(prop.value, ",")
 
 	dates := make([]time.Time, 0, len(rawDates))
 	for _, item := range rawDates {
@@ -598,9 +629,15 @@ func NewFromMap(raw map[string]any, opts ...Option) (*RRule, error) {
 	if len(raw) == 0 {
 		return nil, fmt.Errorf("%w: empty parts map", ErrInvalidRule)
 	}
+	if len(raw) > maxMapPartsKeys {
+		return nil, fmt.Errorf("%w: parts map has %d keys, max %d", ErrLimitExceeded, len(raw), maxMapPartsKeys)
+	}
 
 	var parts RuleParts
 	for k, v := range raw {
+		if len(k) > 64 {
+			return nil, fmt.Errorf("%w: parameter key length %d exceeds max 64", ErrInvalidRule, len(k))
+		}
 		key := strings.ToUpper(strings.TrimSpace(k))
 		if v == nil {
 			if key == "WKST" {
@@ -644,13 +681,16 @@ func NewFromMap(raw map[string]any, opts ...Option) (*RRule, error) {
 			if !ok {
 				return nil, fmt.Errorf("%w: WKST must be a weekday string", ErrInvalidRule)
 			}
+			if len(s) > 16 {
+				return nil, fmt.Errorf("%w: WKST length %d exceeds max 16", ErrInvalidRule, len(s))
+			}
 			wd, err := ParseWeekday(s)
 			if err != nil {
 				return nil, err
 			}
 			parts.Wkst = wd
 		case "BYDAY":
-			items, err := parseAnyStringList(v, cfg.limits.MaxPartValues)
+			items, err := parseAnyStringList(v, cfg.limits.MaxPartValues, cfg.limits.MaxInputLength)
 			if err != nil {
 				return nil, err
 			}
@@ -666,49 +706,49 @@ func NewFromMap(raw map[string]any, opts ...Option) (*RRule, error) {
 				parts.ByDay = out
 			}
 		case "BYMONTHDAY":
-			vals, err := parseAnyIntList(v, -31, 31, true, cfg.limits.MaxPartValues)
+			vals, err := parseAnyIntList(v, -31, 31, true, cfg.limits.MaxPartValues, cfg.limits.MaxInputLength)
 			if err != nil {
 				return nil, err
 			}
 			parts.ByMonthDay = vals
 		case "BYYEARDAY":
-			vals, err := parseAnyIntList(v, -366, 366, true, cfg.limits.MaxPartValues)
+			vals, err := parseAnyIntList(v, -366, 366, true, cfg.limits.MaxPartValues, cfg.limits.MaxInputLength)
 			if err != nil {
 				return nil, err
 			}
 			parts.ByYearDay = vals
 		case "BYWEEKNO":
-			vals, err := parseAnyIntList(v, -53, 53, true, cfg.limits.MaxPartValues)
+			vals, err := parseAnyIntList(v, -53, 53, true, cfg.limits.MaxPartValues, cfg.limits.MaxInputLength)
 			if err != nil {
 				return nil, err
 			}
 			parts.ByWeekNo = vals
 		case "BYMONTH":
-			vals, err := parseAnyIntList(v, 1, 12, false, cfg.limits.MaxPartValues)
+			vals, err := parseAnyIntList(v, 1, 12, false, cfg.limits.MaxPartValues, cfg.limits.MaxInputLength)
 			if err != nil {
 				return nil, err
 			}
 			parts.ByMonth = vals
 		case "BYSETPOS":
-			vals, err := parseAnyIntList(v, -366, 366, true, cfg.limits.MaxPartValues)
+			vals, err := parseAnyIntList(v, -366, 366, true, cfg.limits.MaxPartValues, cfg.limits.MaxInputLength)
 			if err != nil {
 				return nil, err
 			}
 			parts.BySetPos = vals
 		case "BYHOUR":
-			vals, err := parseAnyIntList(v, 0, 23, false, cfg.limits.MaxPartValues)
+			vals, err := parseAnyIntList(v, 0, 23, false, cfg.limits.MaxPartValues, cfg.limits.MaxInputLength)
 			if err != nil {
 				return nil, err
 			}
 			parts.ByHour = vals
 		case "BYMINUTE":
-			vals, err := parseAnyIntList(v, 0, 59, false, cfg.limits.MaxPartValues)
+			vals, err := parseAnyIntList(v, 0, 59, false, cfg.limits.MaxPartValues, cfg.limits.MaxInputLength)
 			if err != nil {
 				return nil, err
 			}
 			parts.ByMinute = vals
 		case "BYSECOND":
-			vals, err := parseAnyIntList(v, 0, 60, false, cfg.limits.MaxPartValues)
+			vals, err := parseAnyIntList(v, 0, 60, false, cfg.limits.MaxPartValues, cfg.limits.MaxInputLength)
 			if err != nil {
 				return nil, err
 			}
@@ -733,12 +773,22 @@ func parseAnyDate(v any, defaultLoc *time.Location) (time.Time, error) {
 	case string:
 		return ParseDate(x, defaultLoc)
 	case int:
-		return time.Unix(int64(x), 0).UTC(), nil
+		ts := int64(x)
+		if ts < minUnixYear1 || ts > maxUnixYear9999 {
+			return time.Time{}, fmt.Errorf("%w: timestamp %d out of supported year range", ErrInvalidDate, ts)
+		}
+		return time.Unix(ts, 0).UTC(), nil
 	case int64:
+		if x < minUnixYear1 || x > maxUnixYear9999 {
+			return time.Time{}, fmt.Errorf("%w: timestamp %d out of supported year range", ErrInvalidDate, x)
+		}
 		return time.Unix(x, 0).UTC(), nil
 	case float64:
-		if x != float64(int64(x)) {
-			return time.Time{}, fmt.Errorf("%w: non-integer timestamp %v", ErrInvalidDate, x)
+		if math.IsNaN(x) || math.IsInf(x, 0) || math.Trunc(x) != x {
+			return time.Time{}, fmt.Errorf("%w: non-integer timestamp", ErrInvalidDate)
+		}
+		if x < float64(minUnixYear1) || x > float64(maxUnixYear9999) {
+			return time.Time{}, fmt.Errorf("%w: timestamp out of supported year range", ErrInvalidDate)
 		}
 		return time.Unix(int64(x), 0).UTC(), nil
 	default:
@@ -754,6 +804,9 @@ func parseAnyFreq(v any) (Frequency, error) {
 		}
 		return x, nil
 	case string:
+		if len(x) > 32 {
+			return 0, fmt.Errorf("%w: FREQ string length %d exceeds max 32", ErrInvalidRule, len(x))
+		}
 		return ParseFrequency(x)
 	case int:
 		f := Frequency(x)
@@ -762,20 +815,15 @@ func parseAnyFreq(v any) (Frequency, error) {
 		}
 		return f, nil
 	case int64:
-		f := Frequency(x)
-		if !f.Valid() {
+		if x < int64(Yearly) || x > int64(Secondly) {
 			return 0, fmt.Errorf("%w: invalid FREQ %d", ErrInvalidRule, x)
 		}
-		return f, nil
+		return Frequency(x), nil
 	case float64:
-		if x != float64(int(x)) {
-			return 0, fmt.Errorf("%w: invalid FREQ %v", ErrInvalidRule, x)
+		if math.IsNaN(x) || math.IsInf(x, 0) || math.Trunc(x) != x || x < float64(Yearly) || x > float64(Secondly) {
+			return 0, fmt.Errorf("%w: invalid FREQ", ErrInvalidRule)
 		}
-		f := Frequency(int(x))
-		if !f.Valid() {
-			return 0, fmt.Errorf("%w: invalid FREQ %v", ErrInvalidRule, x)
-		}
-		return f, nil
+		return Frequency(int(x)), nil
 	default:
 		return 0, fmt.Errorf("%w: unsupported FREQ type %T", ErrInvalidRule, v)
 	}
@@ -786,10 +834,13 @@ func parseAnyInt(v any) (int, error) {
 	case int:
 		return x, nil
 	case int64:
+		if x < int64(math.MinInt) || x > int64(math.MaxInt) {
+			return 0, fmt.Errorf("integer %d out of range", x)
+		}
 		return int(x), nil
 	case float64:
-		if x != float64(int(x)) {
-			return 0, fmt.Errorf("non-integer value %v", x)
+		if math.IsNaN(x) || math.IsInf(x, 0) || math.Trunc(x) != x || x < float64(math.MinInt32) || x > float64(math.MaxInt32) {
+			return 0, fmt.Errorf("invalid integer float64")
 		}
 		return int(x), nil
 	case string:
@@ -799,17 +850,19 @@ func parseAnyInt(v any) (int, error) {
 	}
 }
 
-func parseAnyStringList(v any, maxItems int) ([]string, error) {
+func parseAnyStringList(v any, maxItems, maxBytes int) ([]string, error) {
 	switch x := v.(type) {
 	case string:
+		if len(x) > maxBytes {
+			return nil, fmt.Errorf("%w: list string length %d exceeds max %d", ErrLimitExceeded, len(x), maxBytes)
+		}
 		if strings.TrimSpace(x) == "" {
 			return nil, nil
 		}
-		items := strings.Split(x, ",")
-		if len(items) > maxItems {
-			return nil, fmt.Errorf("%w: list has %d items, max %d", ErrLimitExceeded, len(items), maxItems)
+		if strings.Count(x, ",")+1 > maxItems {
+			return nil, fmt.Errorf("%w: list items exceed max %d", ErrLimitExceeded, maxItems)
 		}
-		return items, nil
+		return strings.Split(x, ","), nil
 	case []string:
 		if len(x) > maxItems {
 			return nil, fmt.Errorf("%w: list has %d items, max %d", ErrLimitExceeded, len(x), maxItems)
@@ -833,21 +886,27 @@ func parseAnyStringList(v any, maxItems int) ([]string, error) {
 	}
 }
 
-func parseAnyIntList(v any, minVal, maxVal int, forbidZero bool, maxItems int) ([]int, error) {
+func parseAnyIntList(v any, minVal, maxVal int, forbidZero bool, maxItems, maxBytes int) ([]int, error) {
 	switch x := v.(type) {
 	case string:
+		if len(x) > maxBytes {
+			return nil, fmt.Errorf("%w: list string length %d exceeds max %d", ErrLimitExceeded, len(x), maxBytes)
+		}
 		if strings.TrimSpace(x) == "" {
 			return nil, nil
 		}
 		vals, err := parseIntList(x, minVal, maxVal, forbidZero, maxItems)
 		if err != nil {
+			if errors.Is(err, ErrLimitExceeded) {
+				return nil, err
+			}
 			return nil, fmt.Errorf("%w: %v", ErrInvalidRule, err)
 		}
 		return vals, nil
 	case int, int64, float64:
 		n, err := parseAnyInt(x)
 		if err != nil || (forbidZero && n == 0) || n < minVal || n > maxVal {
-			return nil, fmt.Errorf("%w: value %v out of range [%d, %d]", ErrInvalidRule, x, minVal, maxVal)
+			return nil, fmt.Errorf("%w: integer value of type %T out of range [%d, %d]", ErrInvalidRule, x, minVal, maxVal)
 		}
 		return []int{n}, nil
 	case []int:
@@ -871,7 +930,7 @@ func parseAnyIntList(v any, minVal, maxVal int, forbidZero bool, maxItems int) (
 		for _, elem := range x {
 			n, err := parseAnyInt(elem)
 			if err != nil || (forbidZero && n == 0) || n < minVal || n > maxVal {
-				return nil, fmt.Errorf("%w: value %v out of range [%d, %d]", ErrInvalidRule, elem, minVal, maxVal)
+				return nil, fmt.Errorf("%w: invalid element of type %T (expected integer in [%d, %d])", ErrInvalidRule, elem, minVal, maxVal)
 			}
 			out = append(out, n)
 		}

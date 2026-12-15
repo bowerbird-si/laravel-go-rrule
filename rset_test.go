@@ -3,6 +3,7 @@ package rrule_test
 import (
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -190,4 +191,166 @@ func TestRSetSecurityBounds(t *testing.T) {
 	if err := tooDeep.AddRRule(cur); !errors.Is(err, rrule.ErrLimitExceeded) {
 		t.Fatalf("too deep nesting err = %v, want ErrLimitExceeded", err)
 	}
+}
+
+func TestGateRSetSharedBudgetAndQuadraticParse(t *testing.T) {
+	// Whitespace-padded oversized block rejected before trimming.
+	if _, err := rrule.ParseSet(strings.Repeat(" ", rrule.DefaultMaxInputLength+10)); !errors.Is(err, rrule.ErrLimitExceeded) {
+		t.Fatalf("whitespace-padded oversized ParseSet err = %v, want ErrLimitExceeded", err)
+	}
+
+	// Shared MaxIterations budget across child initialization, All, and OccursAt.
+	limits := rrule.DefaultLimits()
+	limits.MaxIterations = 120
+	set, err := rrule.NewSet(rrule.WithLimits(limits))
+	if err != nil {
+		t.Fatalf("NewSet: %v", err)
+	}
+	for i := 0; i < 20; i++ {
+		r, err := rrule.Parse("DTSTART:20260101T000000Z\nRRULE:FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30;COUNT=1")
+		if err != nil {
+			t.Fatalf("Parse sparse child %d: %v", i, err)
+		}
+		if err := set.AddRRule(r); err != nil {
+			t.Fatalf("AddRRule %d: %v", i, err)
+		}
+	}
+	if _, err := set.Occurrences(1); !errors.Is(err, rrule.ErrLimitExceeded) {
+		t.Fatalf("RSet shared init budget err = %v, want ErrLimitExceeded", err)
+	}
+
+	// Shared budget in RSet.OccursAt across children with COUNT.
+	setOccurs, err := rrule.NewSet(rrule.WithLimits(limits))
+	if err != nil {
+		t.Fatalf("NewSet occurs: %v", err)
+	}
+	for i := 0; i < 10; i++ {
+		r, err := rrule.Parse("DTSTART:20260101T000000Z\nRRULE:FREQ=DAILY;COUNT=100")
+		if err != nil {
+			t.Fatalf("Parse child: %v", err)
+		}
+		if err := setOccurs.AddRRule(r); err != nil {
+			t.Fatalf("AddRRule: %v", err)
+		}
+	}
+	if _, err := setOccurs.OccursAt(time.Date(2026, 3, 15, 0, 0, 0, 0, time.UTC)); !errors.Is(err, rrule.ErrLimitExceeded) {
+		t.Fatalf("RSet.OccursAt shared budget err = %v, want ErrLimitExceeded", err)
+	}
+
+	// Descending RDATE list parses linearly/O(n log n) and sorts properly.
+	var sb strings.Builder
+	sb.WriteString("RDATE:")
+	base := time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)
+	for i := 0; i < 1000; i++ {
+		if i > 0 {
+			sb.WriteByte(',')
+		}
+		sb.WriteString(base.AddDate(0, 0, -i).Format("20060102T150405Z"))
+	}
+	bigLimits := rrule.DefaultLimits()
+	bigLimits.MaxInputLength = 64 * 1024
+	parsedSet, err := rrule.ParseSet(sb.String(), rrule.WithLimits(bigLimits))
+	if err != nil {
+		t.Fatalf("ParseSet 1000 descending RDATEs: %v", err)
+	}
+	dates := parsedSet.Dates()
+	if len(dates) != 1000 || !dates[0].Before(dates[len(dates)-1]) {
+		t.Fatalf("descending RDATEs not sorted: len=%d first=%v last=%v", len(dates), dates[0], dates[len(dates)-1])
+	}
+
+	// Year bounds enforced on AddDate and AddExDate.
+	yearLim := rrule.DefaultLimits()
+	yearLim.MinYear = 2020
+	yearLim.MaxYear = 2030
+	boundedSet, err := rrule.NewSet(rrule.WithLimits(yearLim))
+	if err != nil {
+		t.Fatalf("NewSet bounded: %v", err)
+	}
+	if err := boundedSet.AddDate(time.Date(2031, 1, 1, 0, 0, 0, 0, time.UTC)); !errors.Is(err, rrule.ErrInvalidDate) {
+		t.Errorf("AddDate beyond MaxYear err = %v, want ErrInvalidDate", err)
+	}
+	if err := boundedSet.AddExDate(time.Date(2019, 12, 31, 0, 0, 0, 0, time.UTC)); !errors.Is(err, rrule.ErrInvalidDate) {
+		t.Errorf("AddExDate before MinYear err = %v, want ErrInvalidDate", err)
+	}
+
+	// DST spring-forward exclusion in RSet does not skip exclusions due to unsorted duplicates.
+	ny := mustLoc(t, "America/New_York")
+	dstSet, err := rrule.ParseSet(strings.Join([]string{
+		"DTSTART;TZID=America/New_York:20260308T000000",
+		"RRULE:FREQ=DAILY;BYHOUR=2,3;BYMINUTE=0,30;UNTIL=20260308T235959Z",
+		"EXDATE;TZID=America/New_York:20260308T030000",
+	}, "\n"))
+	if err != nil {
+		t.Fatalf("ParseSet dstSet: %v", err)
+	}
+	gotDST, err := dstSet.Occurrences(0)
+	if err != nil {
+		t.Fatalf("dstSet Occurrences: %v", err)
+	}
+	assertTimesEqual(t, gotDST, []time.Time{time.Date(2026, 3, 8, 3, 30, 0, 0, ny)})
+}
+
+func TestGateRSetNestingSnapshotRaceAndTypedNil(t *testing.T) {
+	// Typed-nil *RRule and *RSet must be rejected without panicking.
+	s, err := rrule.NewSet()
+	if err != nil {
+		t.Fatalf("NewSet: %v", err)
+	}
+	var nilRule *rrule.RRule
+	var nilSet *rrule.RSet
+	if err := s.AddRRule(nilRule); !errors.Is(err, rrule.ErrInvalidRule) {
+		t.Errorf("AddRRule(typed nil *RRule) = %v, want ErrInvalidRule", err)
+	}
+	if err := s.AddRRule(nilSet); !errors.Is(err, rrule.ErrInvalidRule) {
+		t.Errorf("AddRRule(typed nil *RSet) = %v, want ErrInvalidRule", err)
+	}
+	if err := s.AddExRule(nilRule); !errors.Is(err, rrule.ErrInvalidRule) {
+		t.Errorf("AddExRule(typed nil *RRule) = %v, want ErrInvalidRule", err)
+	}
+	if err := s.AddExRule(nilSet); !errors.Is(err, rrule.ErrInvalidRule) {
+		t.Errorf("AddExRule(typed nil *RSet) = %v, want ErrInvalidRule", err)
+	}
+
+	// Extending a child after attaching cannot exceed parent's MaxNestingDepth
+	// or mutate parent's captured snapshot.
+	lim := rrule.DefaultLimits()
+	lim.MaxNestingDepth = 1
+	parent, _ := rrule.NewSet(rrule.WithLimits(lim))
+	child, _ := rrule.NewSet(rrule.WithLimits(lim))
+	grandchild, _ := rrule.NewSet(rrule.WithLimits(lim))
+	_ = child.AddDate(mustTime(t, "2026-05-01"))
+	_ = grandchild.AddDate(mustTime(t, "2026-05-02"))
+
+	if err := parent.AddRRule(child); err != nil {
+		t.Fatalf("parent.AddRRule(child): %v", err)
+	}
+	if err := child.AddRRule(grandchild); err != nil {
+		t.Fatalf("child.AddRRule(grandchild): %v", err)
+	}
+	got, err := parent.Occurrences(0)
+	if err != nil {
+		t.Fatalf("parent.Occurrences: %v", err)
+	}
+	assertTimesEqual(t, got, []time.Time{mustTime(t, "2026-05-01")})
+
+	// Concurrent reciprocal attachment completes without deadlock or race.
+	a, _ := rrule.NewSet()
+	b, _ := rrule.NewSet()
+	_ = a.AddDate(mustTime(t, "2026-06-01"))
+	_ = b.AddDate(mustTime(t, "2026-06-02"))
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 20; i++ {
+			_ = a.AddRRule(b)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 20; i++ {
+			_ = b.AddRRule(a)
+		}
+	}()
+	wg.Wait()
 }
