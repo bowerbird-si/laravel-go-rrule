@@ -5,7 +5,7 @@ Install `laravel-go-rrule`, parse your first RFC 5545 recurrence rule, expand oc
 ## Prerequisites
 
 - Go 1.27 or newer.
-- For framework integration, `go.laravel.com` v0.3.0.
+- For framework integration, `go.laravel.com` v0.4.0.
 
 ## Install
 
