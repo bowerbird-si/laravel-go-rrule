@@ -81,7 +81,7 @@ Every ability is listed in [`parity.toml`](https://github.com/bowerbird-si/larav
 - **Immutable snapshots for nested `RSet`s:** `AddRRule` and `AddExRule` capture a point-in-time snapshot of any nested `*RSet` so later mutations to the child do not alter the parent or exceed `Limits.MaxNestingDepth`.
 - **Resource bounds for untrusted inputs (`Limits`):** Input size, line/rule/date counts, nesting depth, materialization counts, and aggregate operation steps (including candidate evaluation, inner time loops, and `RSet` child/exclusion scans) are bounded and return `ErrLimitExceeded`.
 - **Consistent `OccursAt` across `INTERVAL > 1` with `BYHOUR`:** Calendar-day, hour, and minute differences are computed without partial-day borrow so `OccursAt` agrees with `Occurrences` even when an occurrence has an earlier time-of-day than `DTSTART`.
-- **32-bit target (`GOARCH=386`):** The stdlib-only root `rrule` package passes all tests on `GOARCH=386`; `laravelrrule` is excluded from `test-386` because `go.laravel.com@v0.3.0/pagination` overflows 32-bit `int`.
+- **32-bit target (`GOARCH=386`):** The stdlib-only root `rrule` package passes all tests on `GOARCH=386`; `laravelrrule` is excluded from `test-386` because `go.laravel.com@v0.7.0/pagination` overflows 32-bit `int`.
 
 ## Installation and configuration
 
@@ -101,7 +101,7 @@ See the [guide](https://github.com/bowerbird-si/laravel-go-rrule/blob/main/docs/
 <!-- kit:compatibility -->
 | Module | Framework | Lowest supported | Latest tested | Go |
 | --- | --- | --- | --- | --- |
-| `github.com/bowerbird-si/laravel-go-rrule` | `go.laravel.com` v0.4.0 | v0.4.0 | v0.4.0 | 1.27 |
+| `github.com/bowerbird-si/laravel-go-rrule` | `go.laravel.com` v0.7.0 | v0.7.0 | v0.7.0 | 1.27 |
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
